@@ -1,0 +1,27 @@
+{
+  "name": "raccoglitore-carte",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "tsx --test src/tests/*.test.ts",
+    "typecheck": "tsc",
+    "build": "tsc && tsx scripts/bundle.ts",
+    "dev": "tsx scripts/dev.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "@supabase/supabase-js": "^2.121.0",
+    "@tesseract.js-data/ita": "^1.0.0",
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.2.9",
+    "tesseract.js": "^7.0.0",
+    "tesseract.js-core": "^7.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "5.9"
+  },
+  "type": "module"
+}

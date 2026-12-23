@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Raccoglitore carte</title>
+<meta name="claude:search" content="Raccoglitore per catalogare carte Pokémon italiane. Si inquadrano le carte con la fotocamera, oppure si caricano foto o un video; l'app legge nome e numero, propone la carta giusta e la aggiunge alla raccolta. Mostra le carte come tasche di un album, le espansioni con le carte mancanti, filtri, quantità, versione e stato, backup ed esportazione CSV. Catalogatore, scanner di carte, album da collezione.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;--sun:#ffd21f;--on-sun:#1d1a16;--red:light-dark(#d42a12,#ff6a4d);--bg:light-dark(#fff,#191817);--pocket:light-dark(#f3f0e9,#262422);--ink:light-dark(#1d1a16,#f6f2ea);--soft:light-dark(#625c52,#b5ada0);--line:light-dark(#d9d3c6,#403c37);--ok:light-dark(#14703c,#63d294)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Lexend,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,p{margin:0}h2{font-size:26px;line-height:1.1}
+button,.btn,input,select{font:inherit;color:inherit;min-height:44px;border-radius:10px}
+button,.btn{border:0;background:var(--pocket);padding:9px 16px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:500;text-decoration:none}
+.main{background:var(--red);color:light-dark(#fff,#1d1a16)}
+button:disabled{opacity:.5;cursor:default}
+input:not([type=checkbox]),select{background:var(--bg);border:1px solid var(--soft);padding:8px 12px;width:100%}
+input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--red);flex:none}
+:focus-visible{outline:3px solid light-dark(#1d1a16,#ffd21f);outline-offset:2px}
+.wrap{max-width:1240px;margin:auto;padding:0 16px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.soft{color:var(--soft)}.small{font-size:14px}
+/* Tasca: una carta disegnata dai dati, coperta dall'immagine quando c'è */
+.face{position:relative;aspect-ratio:63/88;border-radius:4.5%/3.3%;overflow:hidden;background:var(--t,#b9b2a4);color:#1d1a16;container-type:inline-size;border:4px solid var(--sun)}
+.face b,.face span{position:absolute;left:7cqw;right:7cqw;line-height:1.15}
+.face b{top:6cqw;font-size:clamp(9px,11cqw,26px);overflow-wrap:anywhere}.face span{bottom:5cqw;font-size:clamp(9px,8cqw,20px)}
+.face img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.missing .face{filter:grayscale(1);opacity:.38}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header{background:var(--sun);color:var(--on-sun)}
+header .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 28px;padding-block:10px}
+header h1{font-size:22px;line-height:1.1}
+nav{display:flex;gap:4px}
+nav button{background:none;color:inherit}
+nav button[aria-selected=true]{background:var(--on-sun);color:var(--sun)}
+#total{margin-left:auto;font-weight:500}#acct{background:var(--on-sun);color:var(--sun);font-size:14px;padding:6px 14px}
+@media(max-width:720px){#total{margin-left:0}header .wrap{padding-bottom:12px}
+nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on-sun);padding:6px 6px calc(6px + env(safe-area-inset-bottom));justify-content:space-between}nav button{flex:1;padding:8px 2px;font-size:14px}body{padding-bottom:76px}header .wrap{justify-content:space-between}}
+</style>
+<header><div class="wrap">
+<h1>Raccoglitore carte</h1>
+<nav role="tablist" aria-label="Sezioni">
+<button role="tab" data-tab="scan" aria-selected="true">Scansiona</button>
+<button role="tab" data-tab="coll" aria-selected="false">Raccolta</button>
+<button role="tab" data-tab="sets" aria-selected="false">Espansioni</button>
+<button role="tab" data-tab="data" aria-selected="false">Dati</button>
+</nav>
+<p id="total"></p>
+<button id="acct" hidden></button>
+</div></header>
+<main>
+
+<style>
+#scan{padding:20px 0 48px}
+#scan>.wrap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:28px;align-items:start}
+@media(max-width:860px){#scan>.wrap{grid-template-columns:minmax(0,1fr)}}
+#stage{position:relative;background:#1d1a16;color:#f6f2ea;border-radius:16px;overflow:hidden;aspect-ratio:4/5;max-height:72vh;width:100%;display:grid;place-items:center}
+#stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#idle{position:relative;text-align:center;padding:24px;display:grid;gap:14px;justify-items:center;max-width:380px}
+#idle svg{width:min(180px,40%);height:auto}
+#live{position:absolute;inset:auto 0 0;display:flex;gap:10px;justify-content:center;padding:14px;z-index:2;background:linear-gradient(#0000,#000a)}
+#live button{background:#f6f2ea;color:#1d1a16}#live .main{background:#d42a12;color:#fff}
+#hint{position:absolute;top:12px;left:12px;right:12px;text-align:center;z-index:2;text-shadow:0 1px 4px #000,0 0 2px #000;font-weight:500}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:3}#flash.on{animation:fl .3s}@keyframes fl{from{opacity:.85}}
+.inputs{margin-top:14px}.inputs>*{flex:1 1 130px}
+.opt{display:flex;gap:10px;align-items:center;margin-top:12px;cursor:pointer;min-height:44px}
+#queue{display:grid;gap:0;margin-top:12px}
+.item{display:grid;grid-template-columns:104px minmax(0,1fr);gap:16px;padding:16px 0;border-top:1px solid var(--line)}
+.item .shot{width:104px;border-radius:5px;display:block;aspect-ratio:63/88;object-fit:cover;background:var(--pocket)}
+.item h3{font-size:18px;line-height:1.25}
+.alts{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 6px;margin:8px 0}
+.alts{align-items:flex-start}.alts button{flex:none;width:80px;padding:3px;display:block;min-height:0;font-size:12px;line-height:1.2;text-align:center;border-radius:6px}
+.alts button[aria-pressed=true]{outline:3px solid var(--red)}
+.state{font-weight:500}.state.ok{color:var(--ok)}.state.warn{color:var(--red)}
+.fields{display:grid;grid-template-columns:1fr 1fr 72px;gap:8px;margin:8px 0}
+@media(max-width:480px){.item{grid-template-columns:76px minmax(0,1fr)}.item .shot{width:76px}.fields{grid-template-columns:1fr 1fr}}
+</style>
+<section id="scan" role="tabpanel"><div class="wrap">
+<div>
+<div id="stage">
+<video id="cam" playsinline muted hidden></video><canvas id="overlay" hidden></canvas>
+<div id="idle">
+<svg viewBox="0 0 180 200" aria-hidden="true"><g fill="none" stroke="#ffd21f" stroke-width="7" stroke-linecap="round"><path d="M10 40V14h26M144 14h26v26M170 160v26h-26M36 186H10v-26"/></g><g transform="rotate(-7 90 100)"><rect x="43" y="34" width="94" height="131" rx="7" fill="#ffd21f"/><rect x="51" y="54" width="78" height="52" fill="#4fa3d8"/><path d="M51 96l22-22 16 14 14-20 26 28v10H51z" fill="#2f7d4a"/><circle cx="113" cy="66" r="6" fill="#fff"/><path d="M52 45h44M53 120h72M53 131h58M53 156h26" stroke="#1d1a16" stroke-width="5"/></g></svg>
+<p>Appoggia la carta su un fondo di colore diverso, con il numero in basso ben leggibile.</p>
+<button class="main" id="start">Apri la fotocamera</button>
+</div>
+<p id="hint" role="status" hidden></p>
+<div id="live" hidden><button id="stop">Chiudi</button><button id="shoot" class="main">Scatta</button></div>
+<div id="flash"></div>
+</div>
+<div class="row inputs">
+<label class="btn" tabindex="0">Foto<input type="file" id="photo" accept="image/*" multiple hidden></label>
+<label class="btn" tabindex="0">Video<input type="file" id="video" accept="video/*" hidden></label>
+<button id="manual">Cerca a mano</button>
+</div>
+<p class="small soft" style="margin-top:10px">In una foto possono stare più carte: lascia un dito di spazio fra l'una e l'altra. Nel video mostrale una alla volta, ferme per un secondo.</p>
+<label class="opt"><input type="checkbox" id="auto" checked><span>Scatta da sola quando la carta è ferma</span></label>
+<label class="opt" style="margin-top:0"><input type="checkbox" id="direct" checked><span>Aggiungi subito le carte riconosciute con certezza</span></label>
+</div>
+<div>
+<div class="row"><h2 style="flex:1 1 200px">Carte scansionate</h2><button id="askall" hidden></button><button id="addall" class="main" hidden></button></div>
+<p id="progress" class="soft" role="status" style="margin-top:6px"></p>
+<div id="queue"></div>
+</div>
+</div></section>
+
+<style>
+.page{padding:24px 0 56px}
+#filters{display:grid;grid-template-columns:2fr repeat(4,1fr);gap:10px;margin:16px 0 20px}
+@media(max-width:860px){#filters{grid-template-columns:1fr 1fr}#filters>:first-child{grid-column:1/-1}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+@media(max-width:560px){.grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}}
+.pocket{background:var(--pocket);padding:9px;border-radius:12px;display:block;text-align:left;font-weight:400;width:100%;position:relative}
+.pocket p{font-size:13px;line-height:1.3;margin-top:7px}.pocket p b{display:block;font-weight:500;font-size:14px;overflow-wrap:anywhere}
+.hp{display:block;font-weight:700;font-size:15px;color:var(--red)}
+.qty{position:absolute;top:3px;right:3px;background:var(--red);color:light-dark(#fff,#1d1a16);border-radius:99px;min-width:30px;padding:2px 7px;font-weight:700;font-size:14px;text-align:center;z-index:1}
+.empty{background:var(--pocket);border-radius:16px;padding:48px 20px;text-align:center;display:grid;gap:14px;justify-items:center}
+.more{margin:20px auto 0;display:flex}
+</style>
+<section id="coll" role="tabpanel" class="page" hidden><div class="wrap">
+<h2>La raccolta</h2>
+<div id="filters">
+<input id="q" type="search" placeholder="Nome, numero o espansione" aria-label="Cerca nella raccolta">
+<select id="fset" aria-label="Espansione"></select><select id="ftype" aria-label="Tipo"></select><select id="frar" aria-label="Rarità"></select>
+<select id="sort" aria-label="Ordine"><option value="new">Ultime aggiunte</option><option value="set">Per espansione</option><option value="name">Per nome</option><option value="hp">PS più alti</option><option value="qty">Più copie</option></select>
+</div>
+<p id="count" class="soft" style="margin-bottom:12px"></p>
+<div id="cards" class="grid"></div><div id="none" class="empty" hidden></div><button id="more" class="more" hidden>Mostra altre</button>
+</div></section>
+
+<style>
+.set{display:grid;grid-template-columns:minmax(0,1fr) 150px 92px;gap:14px;align-items:center;width:100%;text-align:left;background:none;border-top:1px solid var(--line);border-radius:0;padding:12px 4px;font-weight:400}
+.set b{font-weight:500;display:block}.bar{height:12px;background:var(--pocket);border-radius:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--red)}
+.set span:last-child{text-align:right;white-space:nowrap}
+@media(max-width:560px){.set{grid-template-columns:minmax(0,1fr) auto}.set .bar{grid-column:1/-1;grid-row:2}}
+</style>
+<section id="sets" role="tabpanel" class="page" hidden><div class="wrap">
+<div id="setlist"><h2>Espansioni</h2>
+<div class="row" style="margin:16px 0"><input id="qs" type="search" placeholder="Cerca un'espansione" aria-label="Cerca un'espansione" style="flex:1 1 220px;width:auto"><label class="opt" style="margin:0"><input type="checkbox" id="onlymine" checked><span>Solo quelle iniziate</span></label></div>
+<div id="setrows"></div></div>
+<div id="setpage" hidden><button id="back">Tutte le espansioni</button><h2 id="setname" style="margin:18px 0 4px"></h2><p id="setinfo" class="soft"></p>
+<label class="opt"><input type="checkbox" id="onlymissing"><span>Mostra solo le mancanti</span></label><div id="setcards" class="grid"></div></div>
+</div></section>
+
+<style>#data .wrap{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:36px}#data h2{font-size:22px;margin-bottom:8px}#data .row{margin-top:14px}</style>
+<section id="data" role="tabpanel" class="page" hidden><div class="wrap">
+<div id="account"></div>
+<div><h2>Copia di sicurezza</h2><p id="where"></p><div class="row"><button id="exp" class="main">Salva backup</button><label class="btn" tabindex="0">Ripristina<input type="file" id="imp" accept=".json,application/json" hidden></label></div></div>
+<div><h2>Foglio di calcolo</h2><p>L'elenco completo in CSV, pronto per Excel in italiano.</p><div class="row"><button id="csv">Esporta CSV</button></div></div>
+<div><h2>Catalogo</h2><p id="catinfo"></p><p class="small soft" style="margin-top:10px">Dati TCGdex, licenza MIT. Lettura del testo con Tesseract, licenza Apache 2.0. App personale, non affiliata a Nintendo o The Pokémon Company.</p></div>
+</div></section>
+</main>
+
+<style>
+dialog{border:0;border-radius:18px;padding:0;width:min(760px,calc(100vw - 24px));max-height:calc(100dvh - 24px);background:var(--bg);color:var(--ink)}dialog::backdrop{background:#000a}
+.dlg{padding:22px;display:grid;gap:14px}
+#dbody{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:22px}@media(max-width:560px){#dbody{grid-template-columns:minmax(0,1fr)}#dbody>.face{max-width:200px}}
+#dbody dl{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:12px 0}#dbody dt{color:var(--soft)}#dbody dd{margin:0}
+.copy{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:8px}.step{display:flex;gap:6px;align-items:center}.step output{min-width:34px;text-align:center;font-weight:700}
+#results{max-height:60vh;overflow:auto;grid-template-columns:repeat(auto-fill,minmax(110px,1fr))}
+#toast{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:12px;padding:8px 8px 8px 18px;display:flex;gap:14px;align-items:center;z-index:9;width:max-content;max-width:calc(100vw - 24px)}#toast button{background:var(--bg);color:var(--ink)}
+</style>
+<dialog id="detail" aria-label="Scheda della carta"><div class="dlg"><div id="dbody"></div><button data-close>Chiudi</button></div></dialog>
+<dialog id="finder" aria-label="Cerca una carta"><div class="dlg"><h2>Cerca una carta</h2><input id="fq" type="search" placeholder="Es. Pikachu, 25/165, Fiamme Oscure" aria-label="Nome, numero o espansione"><div id="results" class="grid"></div><button data-close>Chiudi</button></div></dialog>
+<div id="toast" role="status" hidden><span></span><button></button></div>
+
+<!-- Supabase: indirizzo del progetto e chiave PUBBLICA (sb_publishable_...). Vuoti = solo locale. Mai la chiave segreta. -->
+<script id="cloud-config" type="application/json">{"url": "", "key": ""}</script>
+
+<script id="p-catalog" type="text/plain">%%CATALOG%%</script>
+<script>%%APP%%</script>
+<script id="p-ita" type="text/plain">%%ITA%%</script>
+<script id="p-tesseract" type="text/plain">%%TESSERACT%%</script>
+</body>
+</html>

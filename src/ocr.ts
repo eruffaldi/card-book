@@ -1,0 +1,70 @@
+/** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
+import Tesseract from "tesseract.js";
+import type { Img } from "./vision";
+import { strip, rotate180 } from "./vision";
+import type { Catalog, Match, Reading } from "./catalog";
+
+export async function unpack(id: string, gz = true): Promise<Uint8Array<ArrayBuffer>> {
+  const el = document.getElementById(id)!, bin = atob(el.textContent!.trim());
+  const u = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  el.remove();
+  if (!gz) return u;
+  return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+}
+let ready: Promise<Tesseract.Worker> | undefined;
+export function ocrReady(): Promise<Tesseract.Worker> {
+  return (ready ??= (async () => {
+    const [code, lang] = await Promise.all([unpack("p-tesseract"), unpack("p-ita")]);
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    const w = await Tesseract.createWorker([{ code: "ita", data: lang }] as never, 1, { workerPath: url, workerBlobURL: false, corePath: "incluso.js", cacheMethod: "none", gzip: false, errorHandler: (e: unknown) => console.error(e) });
+    await w.setParameters({ preserve_interword_spaces: "1", user_defined_dpi: "300" });
+    return w;
+  })());
+}
+function canvas(img: Img): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = img.width; c.height = img.height;
+  c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+  return c;
+}
+async function read(img: Img, psm: string): Promise<string> {
+  const w = await ocrReady();
+  await w.setParameters({ tessedit_pageseg_mode: psm as Tesseract.PSM });
+  return (await w.recognize(canvas(img))).data.text.replace(/\s+/g, " ").trim();
+}
+export interface Identified { reading: Reading; matches: Match[]; flipped: boolean }
+
+async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; matches: Match[] }> {
+  const name = await read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6");
+  // Numero in basso a sinistra sulle carte recenti, a destra su quelle fino a Sole e Luna.
+  const left = await read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6");
+  let reading: Reading = { name, bottom: left }, matches = cat.identify(reading);
+  if (!matches[0]?.sure) {
+    const right = await read(strip(card, 0.5, 0.905, 0.97, 0.985, 2.2), "6");
+    reading = { name, bottom: `${left} \n ${right}` };
+    matches = cat.identify(reading);
+  }
+  if (!matches[0]?.sure && (matches[0]?.score ?? 0) > 0.3) {
+    // Il nome si legge ma il numero no: seconda lettura della fascia bassa, più grande e a testo sparso.
+    const again = await read(strip(card, 0.03, 0.92, 0.97, 0.98, 3), "11");
+    reading = { name, bottom: `${reading.bottom} \n ${again}` };
+    matches = cat.identify(reading);
+  }
+  return { reading, matches };
+}
+export async function identify(card: Img, cat: Catalog): Promise<Identified> {
+  const a = await attempt(card, cat);
+  if (a.matches[0]?.sure) return { ...a, flipped: false };
+  let best = a, img = card, flipped = false;
+  if ((a.matches[0]?.score ?? 0) < 0.42) {
+    const r = rotate180(card), b = await attempt(r, cat);
+    if ((b.matches[0]?.score ?? 0) > (a.matches[0]?.score ?? 0) + 0.05) { best = b; img = r; flipped = true; }
+  }
+  if (!best.matches[0]?.sure) {
+    const body = await read(strip(img, 0.05, 0.5, 0.95, 0.9, 1.4), "6");
+    const reading = { ...best.reading, body };
+    best = { reading, matches: cat.identify(reading) };
+  }
+  return { ...best, flipped };
+}
