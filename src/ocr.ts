@@ -1,7 +1,7 @@
 /** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
 import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
-import { strip, rotate180 } from "./vision";
+import { flatten, strip, rotate180 } from "./vision";
 import type { Catalog, Match, Reading } from "./catalog";
 
 export async function unpack(id: string, gz = true): Promise<Uint8Array<ArrayBuffer>> {
@@ -53,7 +53,21 @@ async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; mat
   }
   return { reading, matches };
 }
-export async function identify(card: Img, cat: Catalog): Promise<Identified> {
+/** Legge tutta la foto, senza sapere dov'è la carta: serve quando il bordo è tagliato, in ombra o confuso col fondo. */
+async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
+  const text = await read(flatten(photo), "11"), reading = { name: text, bottom: text, body: text };
+  return { reading, matches: cat.identify(reading), flipped: false };
+}
+/** `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato. */
+export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true): Promise<Identified> {
+  const whole = photo && !found ? await readWhole(photo, cat) : null;
+  if (whole?.matches[0]?.sure) return whole;
+  const a = await fromCard(card, cat);
+  if (a.matches[0]?.sure || !photo) return a;
+  const b = whole ?? (await readWhole(photo, cat));
+  return b.matches[0]?.sure || (b.matches[0]?.score ?? 0) > (a.matches[0]?.score ?? 0) ? b : a;
+}
+async function fromCard(card: Img, cat: Catalog): Promise<Identified> {
   const a = await attempt(card, cat);
   if (a.matches[0]?.sure) return { ...a, flipped: false };
   let best = a, img = card, flipped = false;

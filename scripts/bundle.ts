@@ -15,6 +15,7 @@ const parts: Record<string, string> = {
   APP: r.outputFiles[0]!.text.replace(/<\/script/gi, "<\\/script"),
   CATALOG: readFileSync(at("src/assets/catalog.json.gz")).toString("base64"),
   ITA: readFileSync(at("node_modules/@tesseract.js-data/ita/4.0.0_best_int/ita.traineddata.gz")).toString("base64"),
+  HEIF: gzipSync(readFileSync(at("node_modules/libheif-js/libheif-wasm/libheif-bundle.js")), { level: 9 }).toString("base64"),
   TESSERACT: gzipSync(`${core}\n;self.TesseractCore=TesseractCore;\n${fixed}`, { level: 9 }).toString("base64"),
 };
 const { SUPABASE_URL: url, SUPABASE_KEY: key } = process.env;

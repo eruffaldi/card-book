@@ -23,6 +23,7 @@ A ogni push su `main` il workflow **Pubblica** esegue i test, costruisce l'app e
 - **Tesseract.js 7** e **tesseract.js-core**, Apache 2.0, https://github.com/naptha/tesseract.js (worker modificato in un punto da `scripts/bundle.ts`)
 - **Modello italiano di Tesseract** (`@tesseract.js-data/ita`), Apache 2.0, https://github.com/tesseract-ocr/tessdata_best
 - **supabase-js 2**, MIT, https://github.com/supabase/supabase-js
+- **libheif** tramite `libheif-js`, LGPL 3.0, https://github.com/catdad-experiments/libheif-js e https://github.com/strukturag/libheif (incluso senza modifiche, come blocco separato `p-heif`)
 - **PGlite**, solo nei test, Apache 2.0, https://github.com/electric-sql/pglite
 - **Lexend**, SIL Open Font License 1.1, da Google Fonts quando c'è rete
 

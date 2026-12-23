@@ -3,6 +3,7 @@ import { LocalStore, csvCell, entryId, merge, parseBackup, type Entry } from "./
 import { Cloud, readConfig, syncStore } from "./cloud";
 import { dHash, detectCards, hamming, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
 import { identify, ocrReady, unpack } from "./ocr";
+import { decodePhoto } from "./photo";
 
 interface Claude { use(n: "downloads"): Promise<{ save(o: { filename: string; data: Blob }): Promise<unknown> } | null>; use(n: "sample"): Promise<Sample | null> }
 interface Sample { json(p: string, o: { images: Blob[]; modelTier: string }): Promise<unknown>; limits(): Promise<{ images?: boolean }> }
@@ -78,12 +79,13 @@ function guide(w: number, h: number, fill = 0.8): Quad {
 const jpeg = (img: Img, w: number, q: number) => { const s = toCanvas(img), c = el("canvas", { width: w, height: Math.round((w * img.height) / img.width) }); const g = c.getContext("2d")!; g.imageSmoothingQuality = "high"; g.drawImage(s, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", q); };
 
 /* ---------- Coda di riconoscimento ---------- */
-interface Item { id: number; img: Img | null; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void> }
+interface Item { id: number; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void> }
 let items: Item[] = [], seq = 0, busy = false, videoNote = "";
 const direct = () => $<HTMLInputElement>("direct").checked;
 
-function enqueue(img: Img) {
-  const it: Item = { id: ++seq, img, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }) };
+/** `photo` è la foto intera, solo quando contiene una carta sola. */
+function enqueue(img: Img, photo: Img | null = null, found = true) {
+  const it: Item = { id: ++seq, img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }) };
   items.unshift(it);
   $("queue").prepend(it.node);
   draw(it);
@@ -96,7 +98,7 @@ async function pump() {
     it.state = "read";
     draw(it); status();
     try {
-      const r = await identify(it.img!, cat);
+      const r = await identify(it.img!, cat, it.photo, it.found);
       if (r.flipped) { it.img = rotate180(it.img!); it.thumb = jpeg(it.img, 300, 0.8); }
       it.matches = r.matches;
       it.read = [r.reading.name, r.reading.bottom].join(" ").replace(/\s+/g, " ").trim();
@@ -113,7 +115,7 @@ function choose(it: Item, c: Card | null, sure: boolean) { it.pick = c; it.sure 
 async function confirm(it: Item) {
   if (!it.pick || it.state === "added") return;
   it.undo = await add(it.pick, it.variant, it.cond, it.qty, it.thumb);
-  it.state = "added"; it.img = null;
+  it.state = "added"; it.img = it.photo = null;
 }
 function removeItem(it: Item) { items = items.filter((x) => x !== it); it.node.remove(); status(); }
 function status() {
@@ -152,7 +154,7 @@ async function ask(it: Item) {
   if (!sample || !it.img) return;
   it.state = "asking"; draw(it);
   try {
-    const blob = await (await new Promise<Blob>((ok, ko) => toCanvas(it.img!).toBlob((x) => (x ? ok(x) : ko(new Error("immagine"))), "image/jpeg", 0.88)));
+    const blob = await (await new Promise<Blob>((ok, ko) => toCanvas((it.found ? null : it.photo) ?? it.img!).toBlob((x) => (x ? ok(x) : ko(new Error("immagine"))), "image/jpeg", 0.88)));
     const r = (await sample.json('Leggi questa carta Pokémon in italiano. Rispondi solo con JSON {"nome": string, "numero": string, "ps": number, "sigla": string, "attacchi": string[]}. "numero" è il numero da collezione stampato in basso, es. "025/165" o "SWSH123"; "sigla" è il codice dell\'espansione vicino al numero, se c\'è. Usa "" per ciò che non si legge, non indovinare.', { images: [blob], modelTier: "default" })) as Record<string, unknown>;
     const s = (k: string) => (typeof r?.[k] === "string" || typeof r?.[k] === "number" ? String(r[k]) : "");
     const m = cat.identify({ name: `${s("nome")} ${s("ps")}`, bottom: `${s("sigla")} ${s("numero")}`, body: Array.isArray(r?.attacchi) ? r.attacchi.join(" ") : "" });
@@ -219,23 +221,25 @@ function tick() {
 }
 function shoot() {
   const full = grab(cam, cam.videoWidth, cam.videoHeight, 2600), k = 420 / Math.max(full.width, full.height), small = grab(cam, cam.videoWidth, cam.videoHeight, 420), q = biggest(small);
-  enqueue(warp(full, q ? scaleQuad(q, 1 / k) : guide(full.width, full.height)));
+  enqueue(warp(full, q ? scaleQuad(q, 1 / k) : guide(full.width, full.height)), forReading(cam, cam.videoWidth, cam.videoHeight), !!q);
   const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
   try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
 }
+
+/** Foto intera a una misura adatta alla lettura del testo piccolo. */
+const forReading = (src: CanvasImageSource, w: number, h: number) => grab(src, w, h, Math.round(1400 * Math.max(1, Math.max(w, h) / Math.min(w, h))));
 
 /* ---------- Foto e video da file ---------- */
 async function photos(files: File[]) {
   let n = 0;
   for (const f of files) {
-    const url = URL.createObjectURL(f), im = new Image();
-    im.src = url;
-    try { await im.decode(); } catch { toast(`${f.name}: formato immagine non leggibile dal browser`); URL.revokeObjectURL(url); continue; }
-    const full = grab(im, im.naturalWidth, im.naturalHeight, 4096), small = grab(im, im.naturalWidth, im.naturalHeight, 900), k = full.width / small.width;
-    URL.revokeObjectURL(url);
-    const found = detectCards(small);
-    if (found.length) for (const c of found) enqueue(warp(full, scaleQuad(c.quad, k)));
-    else enqueue(warp(full, guide(full.width, full.height, Math.abs(full.width / full.height - 63 / 88) < 0.06 ? 1 : 0.92)));
+    let im: Awaited<ReturnType<typeof decodePhoto>>;
+    try { im = await decodePhoto(f); } catch (e) { console.error(e); toast(`${f.name}: ${e instanceof Error ? e.message : String(e)}`); continue; }
+    const full = grab(im.source, im.width, im.height, 4096), small = grab(im.source, im.width, im.height, 900), k = full.width / small.width;
+    const found = detectCards(small), whole = found.length < 2 ? forReading(im.source, im.width, im.height) : null;
+    im.close();
+    if (found.length) for (const c of found) enqueue(warp(full, scaleQuad(c.quad, k)), whole);
+    else enqueue(warp(full, guide(full.width, full.height, Math.abs(full.width / full.height - 63 / 88) < 0.06 ? 1 : 0.92)), whole, false);
     n += Math.max(1, found.length);
     await new Promise((r) => setTimeout(r));
   }
@@ -490,7 +494,7 @@ function tab(t: string) {
 }
 function files(id: string, fn: (f: File[]) => Promise<unknown>) {
   const i = $<HTMLInputElement>(id);
-  i.onchange = () => { const f = [...(i.files ?? [])]; i.value = ""; if (f.length) void guard(() => fn(f)); };
+  i.onchange = () => { const f = [...(i.files ?? [])]; if (f.length) void guard(() => fn(f)).finally(() => { i.value = ""; }); }; // svuotato solo dopo: su Android i file possono diventare illeggibili
   i.parentElement!.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); i.click(); } };
 }
 async function boot() {

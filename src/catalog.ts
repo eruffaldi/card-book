@@ -38,7 +38,7 @@ export function parseNumbers(text: string): Num[] {
     if (/\d/.test(m[2]! + m[4]!)) add((m[1] ?? "") + a, (m[3] ?? "") + b);
   }
   // Barra letta come cifra o persa: "11102" può essere 1/102. Lo decide poi il totale delle espansioni note.
-  for (const m of t.matchAll(/(?<![\d/])\d{4,7}(?![\d/])/g)) for (const len of [2, 3]) for (const gap of [1, 0]) {
+  for (const m of t.matchAll(/(?<![\d/])(?!(?:19|20)\d\d(?!\d))\d{4,7}(?![\d/])/g)) for (const len of [2, 3]) for (const gap of [1, 0]) {
     const s = m[0], cut = s.length - len, num = s.slice(0, cut - gap);
     if (num && num.length < 4 && s[cut] !== "0" && (!gap || "17".includes(s[cut - 1]!))) out.push({ num: normNum(num), total: normNum(s.slice(cut)), guess: true });
   }
@@ -77,7 +77,7 @@ export class Catalog {
 
   /** Ordina le carte più probabili. "Sicura" solo se numero, totale e nome concordano senza rivali. */
   identify(r: Reading, limit = 6): Match[] {
-    const nums = parseNumbers(r.bottom), name = plain(r.name), body = plain(r.body ?? ""), words = new Set(r.bottom.toUpperCase().split(/[^A-Z0-9]+/));
+    const nums = parseNumbers(r.bottom), name = plain(r.name), body = plain(r.body ?? ""), words = new Set(r.bottom.toUpperCase().split(/[^A-Z0-9]+/).flatMap((w) => [w, w.replace(/(IT|I?N|T)$/, "")])); // "CRI IT" può uscire attaccato: CRIIT, CRIN
     const hp = [...r.name.matchAll(/(\d{2,3})/g)].map((m) => +m[1]!);
     const sim = this.names.map((n) => (name && n ? partial(n, name) : 0));
     const pool = new Set<Card>();
@@ -88,7 +88,7 @@ export class Catalog {
     for (const c of pool) {
       const k = normNum(c.num), why: string[] = [];
       let score = 0, full = false;
-      const s = sim[c.nameId]!, long = Math.min(1, this.names[c.nameId]!.length / 10);
+      const s = this.names[c.nameId]!.length > 2 ? sim[c.nameId]! : sim[c.nameId]! * 0.6, long = Math.min(1, this.names[c.nameId]!.length / 10);
       for (const n of nums) if (n.num === k) {
         const digits = n.total.replace(/^[A-Z]+/, "");
         full = !!n.total && (+digits === c.set.official || (/^[A-Z]/.test(n.total) && k.startsWith(n.total.replace(/\d+/, "")) && Math.abs(+digits - c.set.cards.length) < 3));
@@ -100,7 +100,8 @@ export class Catalog {
       }
       if (score) why.push(full ? "numero e totale" : "solo numero");
       if (s > 0.5) { score += 0.4 * s * s + 0.04 * long * s; why.push(`nome ${Math.round(s * 100)}%`); }
-      if (c.set.code.length > 1 && words.has(c.set.code)) { score += 0.1; why.push("sigla"); }
+      const code = c.set.code.length > 2 && words.has(c.set.code);
+      if (code) { score += full ? 0.25 : 0.1; why.push("sigla"); }
       if (c.hp && hp.includes(c.hp)) { score += 0.05; why.push("PS"); }
       if (body && c.attacks.length) {
         let a = 0;
@@ -109,7 +110,7 @@ export class Catalog {
         if (a) { score += 0.22 * a; why.push("attacchi"); }
       }
       if (/[☆★δ]/.test(c.name)) score -= 0.01; // a parità, prima la carta comune
-      out.push({ card: c, score, sure: full && s >= 0.7, why });
+      out.push({ card: c, score, sure: full && ((s >= 0.7 && this.names[c.nameId]!.length > 2) || code), why });
     }
     out.sort((a, b) => b.score - a.score || b.card.set.date.localeCompare(a.card.set.date));
     if (out[0]?.sure && out[1] && out[0].score - out[1].score < 0.06) out[0].sure = false;

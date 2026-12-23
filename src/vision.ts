@@ -253,6 +253,14 @@ export function strip(img: Img, x0: number, y0: number, x1: number, y1: number, 
   return { data: out, width: w, height: h };
 }
 
+/** Contrasto uniformato su tutta la foto: il testo resta leggibile anche fra ombre e riflessi. */
+export function flatten(img: Img): Img {
+  const { width: w, height: h } = img, g = gray(img), r = Math.max(8, Math.round(Math.min(w, h) / 48));
+  const mean = boxBlur(g, w, h, r), dev = boxBlur(Float32Array.from(g, (v, i) => Math.abs(v - mean[i]!)), w, h, r), out = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < g.length; i++) { out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = 150 + ((g[i]! - mean[i]!) / Math.max(8, dev[i]!)) * 45; out[i * 4 + 3] = 255; }
+  return { data: out, width: w, height: h };
+}
+
 /** Varianza del laplaciano: più è alta, più l'immagine è nitida. */
 export function sharpness(img: Img): number {
   const g = gray(img), { width: w, height: h } = img;

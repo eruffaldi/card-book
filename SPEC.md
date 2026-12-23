@@ -11,7 +11,7 @@
 ## Requisiti di sistema
 - **SR-010** (UR-001) Rilevare e raddrizzare una o più carte in un'immagine.
 - **SR-020** (UR-002) Leggere nome e numero in locale e abbinarli al catalogo incorporato.
-- **SR-021** (UR-002) Aggiungere da sola una carta solo se numero, totale e nome concordano e non ci sono rivali.
+- **SR-021** (UR-002) Aggiungere da sola una carta solo se numero e totale concordano, insieme al nome o alla sigla dell'espansione, e non ci sono rivali.
 - **SR-030** (UR-003) Persistenza dietro l'interfaccia `Store`, sostituibile senza toccare il resto.
 - **SR-031** (UR-003) Backup, ripristino annullabile ed esportazione CSV.
 - **SR-050** (UR-006) Salvare sempre prima in locale; sincronizzare con Supabase quando ci sono accesso e rete. Senza account l'app resta completa.
@@ -23,8 +23,9 @@
 | Sistema | Sottosistema | Contenuto |
 |---|---|---|
 | SR-010 | SSR-101 … SSR-107 | rilevamento, più carte, fondo vuoto, omografia, inviluppo, impronta, rotazione |
-| SR-020 | SSR-201 … SSR-205, SSR-210 | numeri, somiglianza, abbinamento, recupero della barra, ricerca |
-| SR-021 | SSR-203, SSR-206 … SSR-209 | regole di certezza e assenza di certezze sbagliate sul campione |
+| SR-010 | SSR-108 | riconoscimento del formato vero delle foto |
+| SR-020 | SSR-201 … SSR-205, SSR-210, SSR-211 | numeri, somiglianza, abbinamento, recupero della barra, ricerca |
+| SR-021 | SSR-203, SSR-206 … SSR-209, SSR-212, SSR-213 | regole di certezza e assenza di certezze sbagliate sul campione |
 | SR-030 | SSR-301 … SSR-303 | IndexedDB, memoria di riserva, doppioni |
 | SR-030, SR-050 | SSR-306 | migrazione dalla prima versione |
 | SR-050, SR-051 | SSR-401 … SSR-407 (sync.test.ts) | passaggio fra dispositivi, somme, cancellazioni, risposte perse, raccolte grandi |
@@ -38,7 +39,7 @@ UR-004 è verificato a mano nel browser.
 | Rischio | Mitigazione |
 |---|---|
 | Carta attribuita male (SR-020) | certezza solo con tre conferme; altrimenti conferma manuale; "Correggi" annulla l'aggiunta |
-| Riflessi, carte full art o foto sfocate illeggibili (SR-020) | attacchi e PS come indizi di riserva, ricerca a mano, richiesta facoltativa a Claude |
+| Riflessi, carte full art o foto sfocate illeggibili (SR-020) | lettura di tutta la foto con contrasto uniformato, attacchi e PS come indizi di riserva, ricerca a mano, richiesta facoltativa a Claude |
 | Carte che si toccano viste come una sola (SR-010) | indicazione di lasciare spazio; limite noto |
 | Doppioni contati per un tremolio (SR-010) | serve un'assenza di 1,5 s prima di ricontare la stessa carta |
 | Il browser svuota i dati (SR-030) | richiesta di archiviazione persistente, backup, avviso se il database non è disponibile |
@@ -46,6 +47,7 @@ UR-004 è verificato a mano nel browser.
 | Doppio conteggio al primo accesso (SR-051) | se l'account ha già carte, l'app chiede prima di sommare |
 | Risposta persa e, prima del nuovo invio, scrittura di un altro dispositivo sulla stessa carta (SR-051) | caso residuo raro: la differenza può contare due volte; si corregge a mano |
 | Progetto gratuito sospeso per inattività (SR-050) | l'app continua in locale e invia tutto alla riattivazione |
+| Foto HEIC, anche con estensione .jpg, che il browser non apre (SR-010) | formato letto dal contenuto; decodificatore libheif incluso, estratto solo quando serve |
 | Pagina bloccata all'avvio (SR-040) | blocchi in `text/plain`, estratti dopo il caricamento; l'OCR gira in un worker |
 | Catalogo superato da nuove uscite (SR-020) | `make catalog` lo rigenera |
 | Aggiornamento di Tesseract.js che annulla la correzione al worker | la build si ferma se il punto da correggere non è unico |

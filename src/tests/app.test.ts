@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import "fake-indexeddb/auto";
 import { Catalog, normNum, parseNumbers, partial, plain } from "../catalog";
 import { IdbDb, LocalStore, MemoryDb, csvCell, entryId, merge, parseBackup, type Entry } from "../store";
+import { sniff } from "../photo";
 import { detectCards, dHash, hamming, homography, rotate180, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
 
 const cat = new Catalog(JSON.parse(gunzipSync(readFileSync(new URL("../assets/catalog.json.gz", import.meta.url))).toString()));
@@ -30,6 +31,8 @@ test("SSR-105 inviluppo ridotto a quattro lati", () => assert.equal(toQuad([{ x:
 test("SSR-106 impronta stabile e diversa fra immagini diverse", () => { const a = scene(126, 176, [rect(40, 60, 0.6, 0)]), b = scene(126, 176, [rect(90, 120, 0.6, 0)]); assert.equal(hamming(dHash(a), dHash(a)), 0); assert.ok(hamming(dHash(a), dHash(b)) > 4); assert.ok(sharpness(a) > 0); });
 test("SSR-107 doppia rotazione e raddrizzamento conservano l'immagine", () => { const a = scene(60, 80, [rect(20, 30, 0.3, 0)]); assert.deepEqual(rotate180(rotate180(a)).data, a.data); assert.equal(warp(a, rect(30, 40, 0.5, 0), 63, 88).width, 63); });
 
+test("SSR-108 il formato si legge dal contenuto, non dal nome", () => { const b = (t: string) => Uint8Array.from(t, (c) => c.charCodeAt(0)); assert.equal(sniff(b("\0\0\0\x18ftypheic\0\0\0\0")), "HEIC"); assert.equal(sniff(b("\0\0\0\x18ftypmif1\0\0\0\0heic")), "HEIC"); assert.equal(sniff(b("\0\0\0\x18ftypavif\0\0\0\0")), "AVIF"); assert.equal(sniff(b("\xff\xd8\xff\xe0")), "JPEG"); assert.equal(sniff(b("ciao")), ""); });
+
 test("SSR-201 legge i numeri anche con errori tipici", () => {
   assert.deepEqual(parseNumbers("MEW IT 006/165"), [{ num: "6", total: "165" }]);
   assert.deepEqual(parseNumbers("O25 / l65"), [{ num: "25", total: "165" }]);
@@ -53,6 +56,10 @@ test("SSR-209 su un campione di 646 carte italiane la lettura corretta non dà u
 test("SSR-210 ricerca manuale per nome, numero ed espansione", () => { assert.ok(cat.search("pikachu 25/165").some((c) => c.id === "sv03.5-025")); assert.ok(cat.search("fiamme oscure charizard").length > 0); assert.equal(cat.search("  ").length, 0); });
 
 const local = (n = "m") => new LocalStore(new MemoryDb(), n), idb = async (n: string) => new LocalStore(await IdbDb.open(n), n);
+const CLUTTER = "VEDI dl ATI vili il #92) WI i ASE;] FI Braixen LA 100 @ E SN o ir ia N e un i Lanciafiamme 807 és: Scarta un'Energia da questo Pokémon, resistenza ritirata. AHL Toigo Kasai";
+test("SSR-211 riconosce la carta dal testo di tutta la foto, pieno di rumore", () => { const t = `${CLUTTER} ta: Rin) 012/086 ®`, m = cat.identify({ name: t, bottom: t, body: t })[0]!; assert.equal(m.card.id, "me04-012"); assert.ok(m.sure); });
+test("SSR-212 sigla, numero e totale bastano anche senza nome", () => { const m = cat.identify({ name: "", bottom: "J CRI IT 012/086" })[0]!; assert.equal(m.card.id, "me04-012"); assert.ok(m.sure); assert.ok(!cat.identify({ name: "", bottom: "012/086" })[0]!.sure); });
+test("SSR-213 nomi di una lettera e anni non creano certezze dal rumore", () => { assert.ok(cat.identify({ name: CLUTTER, bottom: "©2026 N 021/030", body: "" }).every((m) => !m.sure || m.card.name !== "N")); assert.equal(parseNumbers("©2026").length, 0); });
 test("SSR-301 il database conserva, aggiorna e cancella", async () => { const s = await idb("t1"); await s.put(entry()); await s.put(entry({ qty: 3 })); assert.equal((await s.all())[0]!.qty, 3); await s.remove("x|Normale|NM"); assert.equal((await s.all()).length, 0); await s.replace([entry({ id: "a" }), entry({ id: "b" })]); assert.equal((await (await idb("t1")).all()).length, 2); });
 test("SSR-302 memoria di riserva con la stessa interfaccia", async () => { const s = local(); await s.put(entry()); assert.equal((await s.all()).length, 1); assert.equal(s.durable, false); });
 test("SSR-306 una raccolta della prima versione si apre e risulta da inviare", async () => {
