@@ -19,7 +19,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      # Valori pubblici, da Settings > Secrets and variables > Actions > Variables. Se mancano, l'app resta solo locale.
+      # Valori pubblici, da Settings > Secrets and variables > Actions > Variables. Se mancano, valgono quelli in src/index.html.
       - run: npm run build
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}

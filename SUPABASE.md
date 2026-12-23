@@ -23,7 +23,9 @@ Da Supabase prendi l'**indirizzo del progetto** e la **chiave pubblica** (`sb_pu
 - Senza ricompilare: in `raccoglitore-carte.html` cerca `cloud-config` e riempi `{"url": "https://….supabase.co", "key": "sb_publishable_…"}`.
 - Oppure: `make build SUPABASE_URL=https://….supabase.co SUPABASE_KEY=sb_publishable_…`
 
-- Con GitHub Pages da questo repository: in **Settings > Secrets and variables > Actions > Variables** crea `SUPABASE_URL` e `SUPABASE_KEY`, poi rilancia il workflow **Pubblica** dalla scheda **Actions**.
+In questo repository i valori sono già in `src/index.html`. Per usare un altro progetto Supabase:
+
+- Con GitHub Pages: in **Settings > Secrets and variables > Actions > Variables** crea `SUPABASE_URL` e `SUPABASE_KEY`, poi rilancia il workflow **Pubblica** dalla scheda **Actions**.
 
 Nei primi due casi pubblica il file come `index.html`.
 
