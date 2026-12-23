@@ -1,15 +1,15 @@
 import { Catalog, imageUrl, type Card, type Match } from "./catalog";
 import { LocalStore, csvCell, entryId, merge, parseBackup, type Entry } from "./store";
 import { Cloud, readConfig, syncStore } from "./cloud";
-import { dHash, hamming, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
+import { CARD_H, CARD_W, cardSize, dHash, hamming, quadWidth, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
 import { engine } from "./engine";
 import { benchmark, scene } from "./bench";
 import { WHOLE, identify, ocrReady, unpack } from "./ocr";
-import { decodePhoto } from "./photo";
+import { decodePhoto, type Photo } from "./photo";
 
 interface Claude { use(n: "downloads"): Promise<{ save(o: { filename: string; data: Blob }): Promise<unknown> } | null>; use(n: "sample"): Promise<Sample | null> }
 interface Sample { json(p: string, o: { images: Blob[]; modelTier: string }): Promise<unknown>; limits(): Promise<{ images?: boolean }> }
-declare const __BUILD__: string;
+declare const __BUILD__: string, __VERSION__: string;
 declare global { interface Window { claude?: Claude } }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -171,14 +171,54 @@ async function ask(it: Item) {
   } finally { it.state = "done"; draw(it); status(); }
 }
 
+/**
+ * Ritaglia e raddrizza le carte dalla sorgente originale. La foto si riduce prima con il filtro del browser,
+ * quanto basta: raddrizzare direttamente un originale molto più grande creerebbe seghettature nel testo piccolo.
+ */
+async function cut(src: CanvasImageSource, w: number, h: number, quads: Quad[], quadsWidth: number): Promise<Img[]> {
+  const k = w / quadsWidth, narrow = Math.min(...quads.map((q) => quadWidth(q) * k)), [cw, ch] = cardSize(narrow);
+  const fit = (cw * 1.15) / narrow, full = grab(src, w, h, Math.min(4096, fit < 0.8 ? Math.ceil(Math.max(w, h) * fit) : Infinity)), out: Img[] = [];
+  for (const q of quads) out.push(await engine.warp(full, scaleQuad(q, full.width / quadsWidth), cw, ch));
+  return out;
+}
+
 /* ---------- Fotocamera ---------- */
+/** Scatto vero dal sensore. Il flusso video dei browser è molto meno definito della foto. */
+interface StillCamera { takePhoto(o?: Record<string, unknown>): Promise<Blob>; getPhotoCapabilities(): Promise<{ imageWidth?: { max: number }; imageHeight?: { max: number }; fillLightMode?: string[] }> }
+const Still = (window as unknown as { ImageCapture?: (new (t: MediaStreamTrack) => StillCamera) & { prototype: object } }).ImageCapture;
+const canStill = !!Still && "takePhoto" in Still.prototype;
+let still: StillCamera | null = null, stillOpts: Record<string, unknown> = {}, stillFails = 0;
+async function openStill(t: MediaStreamTrack) {
+  still = null; stillOpts = {}; stillFails = 0;
+  try { await t.applyConstraints({ advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet] }); } catch { /* fuoco gestito dal telefono */ }
+  if (!canStill) return;
+  const c = new Still!(t);
+  try {
+    const p = await c.getPhotoCapabilities();
+    if (p.imageWidth?.max && p.imageHeight?.max) stillOpts = { imageWidth: p.imageWidth.max, imageHeight: p.imageHeight.max };
+    if (p.fillLightMode?.includes("off")) stillOpts.fillLightMode = "off"; // il flash da vicino copre il testo
+  } catch { /* si usano i valori del telefono */ }
+  still = c;
+}
+async function takeStill(): Promise<Photo | null> {
+  if (!still || stillFails > 1) return null;
+  const c = still, limit = <T,>(p: Promise<T>) => Promise.race([p, new Promise<never>((_, ko) => setTimeout(() => ko(new Error("scatto troppo lento")), 5000))]);
+  try {
+    let b: Blob;
+    try { b = await limit(c.takePhoto(stillOpts)); } catch (e) { if (!Object.keys(stillOpts).length) throw e; stillOpts = {}; b = await limit(c.takePhoto()); }
+    const p = await decodePhoto(new File([b], "scatto.jpg", { type: b.type }));
+    stillFails = 0;
+    return p;
+  } catch (e) { console.warn("scatto dal sensore non riuscito", e); stillFails++; return null; }
+}
+const camInfo = (t: string) => { $("caminfo").textContent = t; $("caminfo").hidden = !t; };
 let stream: MediaStream | null = null, loopT = 0;
 const cam = $<HTMLVideoElement>("cam"), over = $<HTMLCanvasElement>("overlay");
 const track = { quad: null as Quad | null, still: 0, last: null as Uint8Array | null, seen: 0 };
 
 async function startCam() {
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 2560 }, height: { ideal: 1920 } } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: canStill ? 2560 : 4096 }, height: { ideal: canStill ? 1920 : 3072 } } });
   } catch (e) {
     const n = e instanceof Error ? e.name : "";
     toast(n === "NotFoundError" ? "Nessuna fotocamera trovata: usa Foto o Video" : "Fotocamera non disponibile qui: usa Foto o Video");
@@ -188,6 +228,10 @@ async function startCam() {
   cam.hidden = over.hidden = $("live").hidden = $("hint").hidden = false;
   $("idle").hidden = true;
   await cam.play();
+  const mine = stream;
+  await openStill(stream.getVideoTracks()[0]!);
+  if (stream !== mine) return;
+  camInfo(`Video ${cam.videoWidth} × ${cam.videoHeight}. ${still ? "Lo scatto usa la piena risoluzione del sensore." : "Questo browser non permette lo scatto a piena risoluzione: per il codice piccolo rende meglio Foto."}`);
   Object.assign(track, { quad: null, still: 0, last: null, seen: 0 });
   void ocrReady().catch(console.error);
   await engine.open();
@@ -196,7 +240,8 @@ async function startCam() {
 function stopCam() {
   clearTimeout(loopT);
   stream?.getTracks().forEach((t) => t.stop());
-  stream = null; cam.srcObject = null;
+  stream = null; still = null; cam.srcObject = null;
+  camInfo("");
   cam.hidden = over.hidden = $("live").hidden = $("hint").hidden = true;
   $("idle").hidden = false;
 }
@@ -231,9 +276,27 @@ async function tick() {
   if (stream === mine) loopT = window.setTimeout(() => void guard(tick), 90);
 }
 async function shoot() {
-  const full = grab(cam, cam.videoWidth, cam.videoHeight, 2600), k = 420 / Math.max(full.width, full.height), small = grab(cam, cam.videoWidth, cam.videoHeight, 420), whole = forReading(cam, cam.videoWidth, cam.videoHeight), q = await biggest(small);
-  enqueue(await engine.warp(full, q ? scaleQuad(q, 1 / k) : guide(full.width, full.height)), whole, !!q);
+  const w = cam.videoWidth, h = cam.videoHeight, frame = el("canvas", { width: w, height: h });
+  frame.getContext("2d")!.drawImage(cam, 0, 0);
   const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
+  if (still && stillFails < 2) hint("Scatto, tienila ferma");
+  const look = async (src: CanvasImageSource, w: number, h: number, side: number) => { const small = grab(src, w, h, side), q = await biggest(small); return { q, width: small.width }; };
+  const a = await look(frame, w, h, 420), photo = await takeStill();
+  let src: CanvasImageSource = frame, sw = w, sh = h, at = a;
+  if (photo) {
+    const b = await look(photo.source, photo.width, photo.height, 900);
+    let good = !!b.q || !a.q;
+    // Se lo scatto è uscito mosso o fuori fuoco, meglio il fotogramma che era già nitido.
+    if (a.q && b.q) {
+      const same = async (s: CanvasImageSource, w: number, h: number, l: { q: Quad | null; width: number }) => { const m = grab(s, w, h, Math.min(Math.max(w, h), 2000)); return sharpness(await engine.warp(m, scaleQuad(l.q!, m.width / l.width), CARD_W, CARD_H)); };
+      good = (await same(photo.source, photo.width, photo.height, b)) > 0.3 * (await same(frame, w, h, a));
+    }
+    if (good) { src = photo.source; sw = photo.width; sh = photo.height; at = b; }
+    camInfo(`Foto ${photo.width} × ${photo.height}${good ? "" : ", sfocata: uso il video"}. Video ${w} × ${h}.`);
+  }
+  const card = at.q ? (await cut(src, sw, sh, [at.q], at.width))[0]! : (await cut(src, sw, sh, [guide(sw, sh)], sw))[0]!;
+  enqueue(card, forReading(src, sw, sh), !!at.q);
+  photo?.close();
   try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
 }
 
@@ -247,11 +310,11 @@ async function photos(files: File[]) {
   for (const f of files) {
     let im: Awaited<ReturnType<typeof decodePhoto>>;
     try { im = await decodePhoto(f); } catch (e) { console.error(e); toast(`${f.name}: ${e instanceof Error ? e.message : String(e)}`); continue; }
-    const full = grab(im.source, im.width, im.height, 4096), small = grab(im.source, im.width, im.height, 900), k = full.width / small.width;
+    const small = grab(im.source, im.width, im.height, 900);
     const found = await engine.detect(small), whole = found.length < 2 ? forReading(im.source, im.width, im.height) : null;
+    const cards = await cut(im.source, im.width, im.height, found.length ? found.map((c) => c.quad) : [guide(small.width, small.height, Math.abs(im.width / im.height - 63 / 88) < 0.06 ? 1 : 0.92)], small.width);
     im.close();
-    if (found.length) for (const c of found) enqueue(await engine.warp(full, scaleQuad(c.quad, k)), whole);
-    else enqueue(await engine.warp(full, guide(full.width, full.height, Math.abs(full.width / full.height - 63 / 88) < 0.06 ? 1 : 0.92)), whole, false);
+    for (const c of cards) enqueue(c, whole, found.length > 0);
     n += Math.max(1, found.length);
     await new Promise((r) => setTimeout(r));
   }
@@ -537,6 +600,7 @@ async function boot() {
   void navigator.storage?.persist?.().catch(() => false);
   await useStore(mem.get(LAST));
   if (bus) bus.onmessage = (e) => { if (e.data === store.name) void reload(); };
+  $("vnum").textContent = `v${__VERSION__}`;
   $("ver").textContent = `Versione dell'app: ${__BUILD__}`;
   const it = cat.sets.filter((s) => !s.english);
   $("catinfo").textContent = `${cat.cards.length.toLocaleString("it")} carte in ${cat.sets.length} espansioni, aggiornato al ${cat.date.split("-").reverse().join("/")}. ${it.length} espansioni hanno i nomi in italiano; per le altre, soprattutto dal 1999 al 2011, il nome è in inglese.`;

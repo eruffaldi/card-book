@@ -4,9 +4,10 @@ import { gzipSync } from "node:zlib";
 import { readConfig } from "../src/cloud";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const at = (p: string) => new URL(`../${p}`, import.meta.url);
-// Data in ora italiana e, su GitHub, inizio del commit: visibile in Dati.
-const stamp = `${new Date().toLocaleString("it", { timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short" })}${process.env.GITHUB_SHA ? ` (${process.env.GITHUB_SHA.slice(0, 7)})` : ""}`;
-const r = await build({ entryPoints: ["src/index.ts"], bundle: true, write: false, define: { __BUILD__: JSON.stringify(stamp) }, format: "iife", target: "es2022", charset: "utf8", legalComments: "inline" });
+// Numero di versione: cresce da solo a ogni pubblicazione su GitHub. Con data e inizio del commit è visibile nell'app.
+const number = process.env.APP_VERSION ?? (process.env.GITHUB_RUN_NUMBER ? `1.${process.env.GITHUB_RUN_NUMBER}` : "locale"), sha = (process.env.GITHUB_SHA ?? "").slice(0, 7);
+const stamp = `${number}, ${new Date().toLocaleString("it", { timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short" })}${sha ? ` (${sha})` : ""}`;
+const r = await build({ entryPoints: ["src/index.ts"], bundle: true, write: false, define: { __BUILD__: JSON.stringify(stamp), __VERSION__: JSON.stringify(number) }, format: "iife", target: "es2022", charset: "utf8", legalComments: "inline" });
 // Il motore precede il worker nello stesso Blob: definisce TesseractCore ed evita ogni download.
 const core = readFileSync(at("node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js"), "utf8"), worker = readFileSync(at("node_modules/tesseract.js/dist/worker.min.js"), "utf8");
 // Tesseract.js 7.0.0: con una lingua passata in memoria usa i dati al posto del nome. Correzione puntuale e verificata.

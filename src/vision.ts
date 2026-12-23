@@ -284,8 +284,13 @@ export function rotate180(img: Img): Img {
   return { data: new Uint8ClampedArray(r.buffer), width: img.width, height: img.height };
 }
 
+/** Misura della carta raddrizzata: 450 dpi quando la foto ha abbastanza dettaglio, altrimenti 300. */
+export const cardSize = (widthInPhoto: number): [number, number] => (widthInPhoto >= 950 ? [Math.round(CARD_W * 1.5), Math.round(CARD_H * 1.5)] : [CARD_W, CARD_H]);
+export const quadWidth = (q: Quad): number => (dist(q[0], q[1]) + dist(q[2], q[3])) / 2;
+
 /** Ritaglio in coordinate relative, ingrandito e con l'illuminazione normalizzata, pronto per l'OCR. */
-export function strip(img: Img, x0: number, y0: number, x1: number, y1: number, scale: number): Img {
+export function strip(img: Img, x0: number, y0: number, x1: number, y1: number, zoom: number): Img {
+  const scale = (zoom * CARD_W) / img.width; // ingrandimento riferito alla carta a 300 dpi
   const { width: W, height: H } = img, X = Math.round(x0 * W), Y = Math.round(y0 * H), cw = Math.round(x1 * W) - X, ch = Math.round(y1 * H) - Y;
   const g = gray(img), w = Math.round(cw * scale), h = Math.round(ch * scale), f = new Float32Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -335,7 +340,8 @@ export function resize(img: Img, w: number): Img {
  * Ritaglio stretto attorno a una scritta piccola in posizione nota (numero o sigla dell'espansione).
  * Toglie la sfumatura riga per riga, cancella cornici e pezzi che toccano il margine, aggiunge un bordo bianco.
  */
-export function label(img: Img, x0: number, y0: number, x1: number, y1: number, scale: number, negative = false): Img {
+export function label(img: Img, x0: number, y0: number, x1: number, y1: number, zoom: number, negative = false): Img {
+  const scale = img.width >= CARD_W ? (zoom * CARD_W) / img.width : zoom;
   const { width: W, height: H, data } = img, X = Math.round(x0 * W), Y = Math.round(y0 * H), wide = negative ? scale * 1.5 : scale /* la sigla è in un carattere molto stretto */, w = Math.round((x1 - x0) * W * wide), h = Math.round((y1 - y0) * H * scale), f = new Float32Array(w * h);
   const at = (x: number, y: number) => { const i = (y * W + x) * 4; return data[i]! * 0.3 + data[i + 1]! * 0.59 + data[i + 2]! * 0.11; };
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -364,6 +370,19 @@ export function label(img: Img, x0: number, y0: number, x1: number, y1: number, 
   const P = 24, ow = w + 2 * P, out = new Uint8ClampedArray(ow * (h + 2 * P) * 4).fill(255);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = ((y + P) * ow + x + P) * 4; out[o] = out[o + 1] = out[o + 2] = f[y * w + x]!; }
   return { data: out, width: ow, height: h + 2 * P };
+}
+
+/** Fascia col contrasto uniformato e la grana attenuata: seconda via per il nome, quando la prima si perde nel fondo. */
+export function band(img: Img, x0: number, y0: number, x1: number, y1: number, zoom: number, reach: number): Img {
+  const { width: W, data } = img, X = Math.round(x0 * W), Y = Math.round(y0 * img.height), w = Math.round((x1 - x0) * W), h = Math.round((y1 - y0) * img.height), d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) d.set(data.subarray(((Y + y) * W + X) * 4, ((Y + y) * W + X + w) * 4), y * w * 4);
+  const g = boxBlur(gray({ data: d, width: w, height: h }), w, h, 1), r = Math.round(h * reach), mean = boxBlur(g, w, h, r), dev = boxBlur(g.map((v, i) => Math.abs(v - mean[i]!)), w, h, r);
+  const v = g.map((x, i) => 150 + ((x - mean[i]!) / Math.max(FLAT_FLOOR, dev[i]!)) * 45), k = (zoom * CARD_W) / W, ow = Math.round(w * k), oh = Math.round(h * k), out = new Uint8ClampedArray(ow * oh * 4);
+  for (let y = 0, o = 0; y < oh; y++) for (let x = 0; x < ow; x++, o += 4) {
+    const a = Math.min(w - 1.01, x / k), b = Math.min(h - 1.01, y / k), ix = a | 0, iy = b | 0, i = iy * w + ix, fx = a - ix, fy = b - iy;
+    out[o] = out[o + 1] = out[o + 2] = (v[i]! * (1 - fx) + v[i + 1]! * fx) * (1 - fy) + (v[i + w]! * (1 - fx) + v[i + w + 1]! * fx) * fy; out[o + 3] = 255;
+  }
+  return { data: out, width: ow, height: oh };
 }
 
 /** Varianza del laplaciano: più è alta, più l'immagine è nitida. */

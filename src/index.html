@@ -36,7 +36,7 @@ input[type=checkbox]{width:22px;height:22px;min-height:0;accent-color:var(--red)
 <style>
 header{background:var(--sun);color:var(--on-sun)}
 header .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px 28px;padding-block:10px}
-header h1{font-size:22px;line-height:1.1}
+header h1{font-size:22px;line-height:1.1}#vnum{font-size:14px;font-weight:500;white-space:nowrap}
 nav{display:flex;gap:4px}
 nav button{background:none;color:inherit}
 nav button[aria-selected=true]{background:var(--on-sun);color:var(--sun)}
@@ -45,7 +45,7 @@ nav button[aria-selected=true]{background:var(--on-sun);color:var(--sun)}
 nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on-sun);padding:6px 6px calc(6px + env(safe-area-inset-bottom));justify-content:space-between}nav button{flex:1;padding:8px 2px;font-size:14px}body{padding-bottom:76px}header .wrap{justify-content:space-between}}
 </style>
 <header><div class="wrap">
-<h1>Raccoglitore carte</h1>
+<h1>Raccoglitore carte <small id="vnum"></small></h1>
 <nav role="tablist" aria-label="Sezioni">
 <button role="tab" data-tab="scan" aria-selected="true">Scansiona</button>
 <button role="tab" data-tab="coll" aria-selected="false">Raccolta</button>
@@ -95,6 +95,7 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 <div id="live" hidden><button id="stop">Chiudi</button><button id="shoot" class="main">Scatta</button></div>
 <div id="flash"></div>
 </div>
+<p id="caminfo" class="small soft" style="margin-top:10px" hidden></p>
 <div class="row inputs">
 <label class="btn" tabindex="0">Foto<input type="file" id="photo" accept="image/*" multiple hidden></label>
 <label class="btn" tabindex="0">Video<input type="file" id="video" accept="video/*" hidden></label>

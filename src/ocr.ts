@@ -1,7 +1,7 @@
 /** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
 import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
-import { label, resize, strip, rotate180 } from "./vision";
+import { band, label, resize, strip, rotate180 } from "./vision";
 import { engine } from "./engine";
 import type { Catalog, Match, Reading } from "./catalog";
 
@@ -45,12 +45,24 @@ async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; mat
   const two = (await ocrReady()).length > 1, both = async (a: () => Promise<string>, b: () => Promise<string>): Promise<[string, string]> => (two ? Promise.all([a(), b()]) : [await a(), await b()]);
   const n = two ? 1 : 0;
   // Dal 2020 numero e sigla stanno in basso a sinistra, sempre nello stesso punto: si leggono da soli, senza disturbi.
-  const [name, tag] = await both(() => read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6"), () => read(label(card, 0.15, 0.937, 0.315, 0.974, 4), "7", n));
+  let [name, tag] = await both(() => read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6"), () => read(label(card, 0.15, 0.937, 0.315, 0.974, 4), "7", n));
   let reading: Reading = { name, bottom: tag, tag }, matches = cat.identify(reading);
   if (matches[0]?.sure) return { reading, matches };
-  const [code, left] = await both(() => read(label(card, 0.085, 0.934, 0.168, 0.972, 4, true), "7"), () => read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6", n));
+  // La sigla nel riquadro e una seconda lettura del nome.
+  const [code, name2] = await both(() => read(label(card, 0.085, 0.934, 0.168, 0.972, 4, true), "7"), () => read(band(card, 0.15, 0.025, 0.75, 0.085, 1.8, 0.6), "7", n));
   const known = cat.knownCode(code) || cat.knownCode(tag);
-  reading = { name, bottom: `${known} ${tag} \n ${left}`, tag };
+  if (known && !tag.includes("/")) {
+    // Senza totale non c'è controprova: il numero vale solo se almeno tre letture su quattro, con ritagli diversi, coincidono.
+    const twins = await both(() => read(label(card, 0.157, 0.935, 0.25, 0.976, 3.5), "7"), () => read(label(card, 0.153, 0.94, 0.3, 0.972, 3), "7", n));
+    const last = await read(label(card, 0.155, 0.936, 0.27, 0.975, 3), "7");
+    const all = [tag, ...twins, last].map((t) => /[\dO]{3}(?![\dA-Z/])/.exec(t.toUpperCase())?.[0].replace(/O/g, "0") ?? "");
+    tag = all.find((d) => d && all.filter((x) => x === d).length > 2) ?? "";
+  }
+  reading = { name: `${name} ${name2}`, bottom: `${known} ${tag}`, tag };
+  matches = cat.identify(reading);
+  if (matches[0]?.sure) return { reading, matches };
+  const [name3, left] = await both(() => read(band(card, 0.04, 0.02, 0.8, 0.12, 1.6, 0.5), "11"), () => read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6", n));
+  reading = { name: `${reading.name} ${name3}`, bottom: `${reading.bottom} \n ${left}`, tag };
   matches = cat.identify(reading);
   if (!matches[0]?.sure) {
     // A destra sulle carte fino a Sole e Luna.

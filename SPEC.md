@@ -10,6 +10,7 @@
 
 ## Requisiti di sistema
 - **SR-010** (UR-001) Rilevare e raddrizzare una o più carte in un'immagine.
+- **SR-013** (UR-001) Con la fotocamera, usare lo scatto dal sensore a piena risoluzione dove il browser lo permette; se fallisce o esce mosso, usare il fotogramma video. Mostrare la risoluzione effettiva.
 - **SR-011** (UR-001) Usare WebGPU per bordi, correzione delle ombre e raddrizzamento solo se, misurata sul dispositivo, è più veloce della CPU e dà lo stesso risultato; altrimenti CPU.
 - **SR-012** (UR-001) Benchmark eseguibile dall'app, con risultati copiabili.
 - **SR-020** (UR-002) Leggere nome e numero in locale e abbinarli al catalogo incorporato.
@@ -56,6 +57,8 @@ UR-004 è verificato a mano nel browser.
 | Foto HEIC, anche con estensione .jpg, che il browser non apre (SR-010) | formato letto dal contenuto; decodificatore libheif incluso, estratto solo quando serve |
 | Driver GPU difettosi o dispositivo perso (SR-011) | confronto con la CPU prima dell'uso, ritorno automatico alla CPU, interruttore nell'app |
 | Lettura della foto intera sensibile a scala e grana (SR-020) | parametri scelti su 12 varianti della stessa foto reale (non inclusa nel repository), due scale di lettura |
+| Flusso video poco definito, scatto lento o fuori fuoco (SR-013) | scatto dal sensore con limite di 5 s, confronto di nitidezza col video, riduzione filtrata prima del raddrizzamento |
+| Carte senza totale lette male (SR-021) | numero accettato solo se almeno tre letture su quattro, con ritagli diversi, coincidono |
 | Pagina bloccata all'avvio (SR-040) | blocchi in `text/plain`, estratti dopo il caricamento; l'OCR gira in un worker |
 | Catalogo superato da nuove uscite (SR-020) | `make catalog` lo rigenera |
 | Aggiornamento di Tesseract.js che annulla la correzione al worker | la build si ferma se il punto da correggere non è unico |
