@@ -25,7 +25,7 @@
 | Sistema | Sottosistema | Contenuto |
 |---|---|---|
 | SR-010 | SSR-101 … SSR-107 | rilevamento, più carte, fondo vuoto, omografia, inviluppo, impronta, rotazione |
-| SR-010 | SSR-109 | media mobile veloce |
+| SR-010 | SSR-109 … SSR-111 | media mobile veloce, regioni connesse, bordo esterno e non riquadro del disegno |
 | SR-011, SR-012 | nessun test unitario | provati nel browser con adattatore WebGPU software, con GPU forzata e senza WebGPU |
 | SR-010 | SSR-108 | riconoscimento del formato vero delle foto |
 | SR-020 | SSR-201 … SSR-205, SSR-210, SSR-211 | numeri, somiglianza, abbinamento, recupero della barra, ricerca |

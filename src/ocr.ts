@@ -61,7 +61,11 @@ async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; mat
 }
 /** Legge tutta la foto, senza sapere dov'è la carta: serve quando il bordo è tagliato, in ombra o confuso col fondo. */
 async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
-  const text = await read(await engine.flatten(photo), "11"), reading = { name: text, bottom: text, body: text };
+  const flat = await engine.flatten(photo), { width: w, height: h } = flat;
+  // Con due lettori, metà foto ciascuno; le metà si sovrappongono per non tagliare una riga.
+  const part = (a: number, b: number): Img => { const y = Math.round(a * h), z = Math.round(b * h); return { data: flat.data.subarray(y * w * 4, z * w * 4), width: w, height: z - y }; };
+  const text = (await ocrReady()).length > 1 && h > 800 ? (await Promise.all([read(part(0, 0.52), "11"), read(part(0.48, 1), "11", 1)])).join(" ") : await read(flat, "11");
+  const reading = { name: text, bottom: text, body: text };
   return { reading, matches: cat.identify(reading), flipped: false };
 }
 /** `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato. */

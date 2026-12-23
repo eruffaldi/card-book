@@ -6,7 +6,7 @@ import "fake-indexeddb/auto";
 import { Catalog, normNum, parseNumbers, partial, plain } from "../catalog";
 import { IdbDb, LocalStore, MemoryDb, csvCell, entryId, merge, parseBackup, type Entry } from "../store";
 import { sniff } from "../photo";
-import { boxBlur, detectCards, dHash, hamming, homography, rotate180, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
+import { boxBlur, detectCards, dHash, hamming, homography, rotate180, runs, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
 
 const cat = new Catalog(JSON.parse(gunzipSync(readFileSync(new URL("../assets/catalog.json.gz", import.meta.url))).toString()));
 const entry = (o: Partial<Entry> = {}): Entry => ({ id: "x|Normale|NM", card: "x", variant: "Normale", cond: "NM", qty: 1, note: "", thumb: "", added: "2026-01-01", ...o });
@@ -36,6 +36,18 @@ test("SSR-108 il formato si legge dal contenuto, non dal nome", () => { const b 
 test("SSR-109 la media mobile veloce coincide con il calcolo diretto", () => {
   const w = 23, h = 17, src = Float32Array.from({ length: w * h }, (_, i) => (i * 7919) % 256), c = (v: number, m: number) => Math.min(m, Math.max(0, v));
   for (const r of [1, 5, 12, 30]) { const b = boxBlur(src, w, h, r); for (const [x, y] of [[0, 0], [22, 16], [11, 8], [3, 15], [20, 1]] as const) { let s = 0; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) s += src[c(y + j, h - 1) * w + c(x + i, w - 1)]!; assert.ok(Math.abs(b[y * w + x]! - s / (2 * r + 1) ** 2) < 0.01, `r=${r} ${x},${y}`); } }
+});
+
+test("SSR-110 regioni connesse: forme a U, a contatto in diagonale, separate", () => {
+  const m = ["1010011", "1010011", "1110000", "0001000"], w = 7, r = runs(Uint8Array.from(m.join(""), Number), w, 4);
+  assert.equal(new Set(Array.from(r.root.subarray(0, r.n))).size, 3);
+});
+
+test("SSR-111 su fondo quasi uguale al bordo trova la carta, non il riquadro del disegno", () => {
+  const card = rect(450, 340, 5.6, 3), s = scene(900, 675, []), r = (3 * Math.PI) / 180, pt = (x: number, y: number) => ({ x: 450 + 5.6 * (x * Math.cos(r) - y * Math.sin(r)), y: 340 + 5.6 * (x * Math.sin(r) + y * Math.cos(r)) }), art = [pt(-26, -33), pt(26, -33), pt(26, 2), pt(-26, 2)] as Quad;
+  const inside = (q: Quad, x: number, y: number) => q.every((a, i) => { const b = q[(i + 1) % 4]!; return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x) >= 0; });
+  for (let y = 0; y < 675; y++) for (let x = 0; x < 900; x++) s.data.set(inside(art, x, y) ? [40, 60, 80] : inside(card, x, y) ? [217, 221, 224] : [244, 244, 242], (y * 900 + x) * 4);
+  const f = detectCards(s); assert.equal(f.length, 1); assert.ok(err(f[0]!.quad, card) < 6, JSON.stringify(f));
 });
 
 test("SSR-201 legge i numeri anche con errori tipici", () => {

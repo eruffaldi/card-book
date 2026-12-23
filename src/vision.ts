@@ -135,77 +135,91 @@ function grow(q: Quad, d: number): Quad {
   return q.map((p) => ({ x: c.x + (p.x - c.x) * (1 + d / s), y: c.y + (p.y - c.y) * (1 + d / s) })) as Quad;
 }
 
-/** `radii`: raggi di erosione. Quelli maggiori di 2 separano le carte che quasi si toccano. */
-function quadsAt(e: Float32Array, w: number, h: number, thr: number, radii: number[]): Found[] {
-  const n = w * h, wall = new Uint8Array(n);
-  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++)
-    if (e[y * w + x]! > thr) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) wall[(y + dy) * w + x + dx] = 1;
-  // Lo sfondo è ciò che si raggiunge dal margine senza attraversare un bordo.
-  const lab = new Int32Array(n), st = new Int32Array(n);
-  let sp = 0;
-  const put = (i: number) => { if (!lab[i] && !wall[i]) { lab[i] = -1; st[sp++] = i; } };
-  for (let x = 0; x < w; x++) { put(x); put(n - 1 - x); }
-  for (let y = 0; y < h; y++) { put(y * w); put(y * w + w - 1); }
-  while (sp) {
-    const i = st[--sp]!, x = i % w;
-    if (x) put(i - 1);
-    if (x < w - 1) put(i + 1);
-    if (i >= w) put(i - w);
-    if (i < n - w) put(i + w);
+/** Tratti orizzontali di una maschera, uniti in regioni connesse (4 vicini) con union-find: un solo passaggio, senza pila. */
+interface Runs { n: number; y: Int32Array; a: Int32Array; b: Int32Array; root: Int32Array }
+export function runs(mask: Uint8Array, w: number, h: number): Runs {
+  let cap = 4096, n = 0, y = new Int32Array(cap), a = new Int32Array(cap), b = new Int32Array(cap), up = new Int32Array(cap);
+  const grow = (v: Int32Array) => { const t = new Int32Array(cap); t.set(v); return t; };
+  const find = (i: number) => { while (up[i] !== i) { up[i] = up[up[i]!]!; i = up[i]!; } return i; };
+  let from = 0, to = 0; // tratti della riga precedente
+  for (let r = 0; r < h; r++) {
+    const o = r * w, first = n;
+    let p = from, x = 0;
+    while (x < w) {
+      while (x < w && !mask[o + x]) x++;
+      if (x >= w) break;
+      const s = x;
+      while (x < w && mask[o + x]) x++;
+      if (n === cap) { cap *= 2; y = grow(y); a = grow(a); b = grow(b); up = grow(up); }
+      y[n] = r; a[n] = s; b[n] = x; up[n] = n;
+      while (p < to && b[p]! <= s) p++;
+      for (let k = p; k < to && a[k]! < x; k++) { const i = find(k), j = find(n); if (i < j) up[j] = i; else if (j < i) up[i] = j; }
+      n++;
+    }
+    from = first; to = n;
   }
-  return radii.flatMap((er) => components(lab, w, h, er));
+  for (let i = 0; i < n; i++) up[i] = find(i);
+  return { n, y, a, b, root: up };
 }
-function components(bg: Int32Array, w: number, h: number, er: number): Found[] {
-  const n = w * h, lab = new Int32Array(n), st = new Int32Array(n);
-  let sp = 0;
+
+/** `radii`: raggi di erosione. Quelli maggiori di 2 separano le carte che quasi si toccano. `loose`: resta una zona grande che non è una carta. */
+function quadsAt(e: Float32Array, w: number, h: number, thr: number, radii: number[]): { found: Found[]; loose: number } {
+  const n = w * h, open = new Uint8Array(n).fill(1);
+  for (let y = 1; y < h - 1; y++) for (let i = y * w + 1, end = y * w + w - 1; i < end; i++)
+    if (e[i]! > thr) { open[i - w - 1] = open[i - w] = open[i - w + 1] = open[i - 1] = open[i] = open[i + 1] = open[i + w - 1] = open[i + w] = open[i + w + 1] = 0; }
+  // Lo sfondo è ciò che si raggiunge dal margine senza attraversare un bordo.
+  const r = runs(open, w, h), out = new Uint8Array(r.n), bg = new Uint8Array(n);
+  for (let i = 0; i < r.n; i++) if (r.y[i] === 0 || r.y[i] === h - 1 || r.a[i] === 0 || r.b[i] === w) out[r.root[i]!] = 1;
+  for (let i = 0; i < r.n; i++) if (out[r.root[i]!]) { const o = r.y[i]! * w; bg.fill(1, o + r.a[i]!, o + r.b[i]!); }
+  const res = radii.map((er) => components(bg, w, h, er));
+  return { found: res.flatMap((x) => x.found), loose: Math.min(...res.map((x) => x.loose)) };
+}
+function components(bg: Uint8Array, w: number, h: number, er: number): { found: Found[]; loose: number } {
+  const n = w * h, hit = new Uint8Array(n), fg = new Uint8Array(n), col = new Int32Array(w);
   // Erosione: annulla la dilatazione e stacca i ponti sottili fra una carta e l'altra.
-  const hit = new Uint8Array(n), fg = new Uint8Array(n), col = new Int32Array(w);
   for (let y = 0; y < h; y++) for (let x = 0, o = y * w, last = -1e9; x < w; x++) { // sfondo entro er pixel in orizzontale
-    if (bg[o + x] === -1) { if (x - last > er) for (let k = Math.max(0, x - er); k < x; k++) hit[o + k] = 1; last = x; }
+    if (bg[o + x]) { if (x - last > er) hit.fill(1, o + Math.max(0, x - er), o + x); last = x; }
     if (x - last <= er) hit[o + x] = 1;
   }
   for (let y = 0; y < h; y++) { // e in verticale, contando le righe
     const add = y * w, del = (y - 2 * er - 1) * w, mid = (y - er) * w;
-    for (let x = 0; x < w; x++) { col[x]! += hit[add + x]!; if (del >= 0) col[x]! -= hit[del + x]!; }
+    if (del >= 0) for (let x = 0; x < w; x++) col[x]! += hit[add + x]! - hit[del + x]!; else for (let x = 0; x < w; x++) col[x]! += hit[add + x]!;
     if (y >= 2 * er) for (let x = er; x < w - er; x++) if (!col[x]) fg[mid + x] = 1;
   }
-  const out: Found[] = [];
-  let id = 0;
-  for (let s = 0; s < n; s++) {
-    if (!fg[s] || lab[s]! > 0) continue;
-    id++;
-    let area = 0;
-    const lo = new Map<number, [number, number]>();
-    lab[s] = id; st[sp++] = s;
-    while (sp) {
-      const i = st[--sp]!, x = i % w, y = (i - x) / w;
-      area++;
-      const r = lo.get(y);
-      if (!r) lo.set(y, [x, x]); else { if (x < r[0]) r[0] = x; if (x > r[1]) r[1] = x; }
-      for (const j of [i - 1, i + 1, i - w, i + w]) if (fg[j] && !(lab[j]! > 0)) { lab[j] = id; st[sp++] = j; }
-    }
-    if (area < n * 0.012) continue;
-    const pts: Pt[] = [];
-    for (const [y, [a, b]] of lo) pts.push({ x: a, y }, { x: b + 1, y }, { x: a, y: y + 1 }, { x: b + 1, y: y + 1 });
-    const q = toQuad(hull(pts));
-    if (!q) continue;
-    const o = orient(q), qa = polyArea(o), fill = area / qa;
-    const ww = (dist(o[0], o[1]) + dist(o[2], o[3])) / 2, hh = (dist(o[1], o[2]) + dist(o[3], o[0])) / 2, ratio = ww / hh;
-    const skew = Math.min(dist(o[0], o[1]), dist(o[2], o[3])) / Math.max(dist(o[0], o[1]), dist(o[2], o[3]));
-    if (fill < 0.86 || ratio < 0.56 || ratio > 0.88 || skew < 0.6 || qa > n * 0.97) continue;
-    const full = er > 2 ? grow(o, er - 2) : o;
-    out.push({ quad: full, area: polyArea(full) / n, score: fill * (1 - Math.abs(ratio - RATIO)) * skew });
+  const r = runs(fg, w, h), area = new Int32Array(r.n), pts = new Map<number, Pt[]>();
+  for (let i = 0; i < r.n; i++) area[r.root[i]!]! += r.b[i]! - r.a[i]!;
+  for (let i = 0; i < r.n; i++) {
+    const k = r.root[i]!;
+    if (area[k]! < n * 0.012) continue;
+    const y = r.y[i]!, a = r.a[i]!, b = r.b[i]!;
+    let p = pts.get(k);
+    if (!p) pts.set(k, (p = []));
+    p.push({ x: a, y }, { x: b, y }, { x: a, y: y + 1 }, { x: b, y: y + 1 });
   }
-  return out;
+  const found: Found[] = [];
+  let loose = 0;
+  for (const [k, p] of pts) {
+    const f = asCard(p, area[k]!, w, h, er);
+    if (f) found.push(f); else loose = Math.max(loose, area[k]! / n);
+  }
+  return { found, loose };
+}
+function asCard(pts: Pt[], area: number, w: number, h: number, er: number): Found | null {
+  const n = w * h, q = toQuad(hull(pts));
+  if (!q) return null;
+  const o = orient(q), qa = polyArea(o), fill = area / qa;
+  const ww = (dist(o[0], o[1]) + dist(o[2], o[3])) / 2, hh = (dist(o[1], o[2]) + dist(o[3], o[0])) / 2, ratio = ww / hh;
+  const skew = Math.min(dist(o[0], o[1]), dist(o[2], o[3])) / Math.max(dist(o[0], o[1]), dist(o[2], o[3]));
+  if (fill < 0.86 || ratio < 0.56 || ratio > 0.88 || skew < 0.6 || qa > n * 0.97) return null;
+  const full = er > 2 ? grow(o, er - 2) : o;
+  return { quad: full, area: polyArea(full) / n, score: fill * (1 - Math.abs(ratio - RATIO)) * skew };
 }
 
 const centre = (q: Quad): Pt => ({ x: (q[0].x + q[1].x + q[2].x + q[3].x) / 4, y: (q[0].y + q[1].y + q[2].y + q[3].y) / 4 });
 
-/** Cerca le carte a più soglie di contrasto e tiene, per ogni posizione, il quadrilatero migliore. */
-export function detectCards(img: Img, e: Float32Array = edges(img)): Found[] {
-  const { width: w, height: h } = img;
-  const all: Found[] = [];
-  for (const t of [28, 45, 70, 110, 170, 260]) all.push(...quadsAt(e, w, h, t, w < 500 ? [2] : [2, Math.round(w / 110)]));
+/** Per ogni posizione tiene il quadrilatero migliore. */
+function distinct(list: Found[], w: number, h: number): Found[] {
+  const all = [...list];
   // A parità di forma vince il contorno più grande: evita di prendere il riquadro interno della carta.
   all.sort((a, b) => b.score + Math.min(b.area, 0.5) * 0.4 - (a.score + Math.min(a.area, 0.5) * 0.4));
   const keep: Found[] = [];
@@ -213,6 +227,24 @@ export function detectCards(img: Img, e: Float32Array = edges(img)): Found[] {
     const c = centre(f.quad);
     if (keep.every((k) => { const d = dist(centre(k.quad), c); return d > 0.5 * Math.sqrt(Math.max(k.area, f.area) * w * h * RATIO); })) keep.push(f);
   }
+  return keep;
+}
+
+/** Cerca le carte a più soglie di contrasto e tiene, per ogni posizione, il quadrilatero migliore. */
+export function detectCards(img: Img, e: Float32Array = edges(img)): Found[] {
+  const { width: w, height: h } = img;
+  const all: Found[] = [];
+  // Prima le soglie basse, che vedono il contorno più esterno e non il riquadro del disegno. Ci si ferma quando due danno le stesse carte, ben formate, e non resta altro di grande.
+  const radii = w < 500 ? [2] : [2, Math.round(w / 110)];
+  let before: Found[] | null = null;
+  for (const t of [28, 45, 70, 110, 170, 260]) {
+    const { found, loose } = quadsAt(e, w, h, t, radii), best = distinct(found, w, h), top = Math.max(0, ...best.map((f) => f.area));
+    all.push(...found);
+    const clean = best.length > 0 && best.every((f) => f.score > 0.85) && loose < top * 0.25;
+    if (clean && before && before.length === best.length && best.every((f) => before!.some((g) => dist(centre(f.quad), centre(g.quad)) < w * 0.02 && Math.abs(f.area / g.area - 1) < 0.08))) break;
+    before = clean ? best : null;
+  }
+  const keep = distinct(all, w, h);
   const top = Math.max(0, ...keep.map((k) => k.area));
   return keep.filter((k) => k.area > top * 0.3).map((k) => ({ ...k, quad: refine(e, w, h, k.quad) })).sort((a, b) => { const p = centre(a.quad), q = centre(b.quad); return Math.abs(p.y - q.y) > h * 0.12 ? p.y - q.y : p.x - q.x; });
 }

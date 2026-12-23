@@ -213,14 +213,14 @@ async function tick() {
     if (stream !== mine) return; // chiusa durante il calcolo
     if (q) {
       const move = track.quad ? Math.max(...q.map((p, i) => Math.hypot(p.x - track.quad![i]!.x, p.y - track.quad![i]!.y))) : 99;
-      track.still = move < img.width * 0.018 ? track.still + 1 : 0;
+      if (move >= img.width * 0.018 || !track.still) track.still = performance.now(); // da quando è ferma
       // Un doppione si conta solo se la carta è sparita per almeno un secondo e mezzo: evita conteggi per un tremolio.
       if (performance.now() - track.seen > 1500) track.last = null;
       track.seen = performance.now();
       const h = dHash(warp(img, q, 126, 176)), same = !!track.last && hamming(track.last, h) < 16;
-      hint(same ? "Presa. Passa alla prossima" : auto ? (track.still ? "Tienila ferma" : "Carta trovata") : "Carta trovata: scatta");
+      hint(same ? "Presa. Passa alla prossima" : auto ? "Tienila ferma" : "Carta trovata: scatta");
       paint(q, img.width, img.height, same);
-      if (auto && !same && track.still >= 2) { track.last = h; await shoot(); }
+      if (auto && !same && performance.now() - track.still > 450) { track.last = h; await shoot(); }
     } else { track.still = 0; hint("Inquadra una carta nel riquadro"); paint(null, img.width, img.height, false); }
     track.quad = q;
   }
