@@ -20,18 +20,23 @@ export function boxBlur(src: ArrayLike<number>, w: number, h: number, r: number)
   for (let y = 0; y < h; y++) {
     let s = 0;
     for (let i = -r; i <= r; i++) s += src[y * w + cl(i, w - 1)]!;
-    for (let x = 0; x < w; x++) { tmp[y * w + x] = s / k; s += src[y * w + cl(x + r + 1, w - 1)]! - src[y * w + cl(x - r, w - 1)]!; }
+    const o = y * w, a = Math.min(r, w), b = Math.max(a, w - r - 1);
+    for (let x = 0; x < a; x++) { tmp[o + x] = s / k; s += src[o + cl(x + r + 1, w - 1)]! - src[o]!; }
+    for (let x = a; x < b; x++) { tmp[o + x] = s / k; s += src[o + x + r + 1]! - src[o + x - r]!; }
+    for (let x = b; x < w; x++) { tmp[o + x] = s / k; s += src[o + w - 1]! - src[o + cl(x - r, w - 1)]!; }
   }
-  for (let x = 0; x < w; x++) {
-    let s = 0;
-    for (let i = -r; i <= r; i++) s += tmp[cl(i, h - 1) * w + x]!;
-    for (let y = 0; y < h; y++) { out[y * w + x] = s / k; s += tmp[cl(y + r + 1, h - 1) * w + x]! - tmp[cl(y - r, h - 1) * w + x]!; }
+  // Colonne sommate riga per riga: molto più veloce che scendere colonna per colonna.
+  const sum = new Float64Array(w);
+  for (let i = -r; i <= r; i++) { const o = cl(i, h - 1) * w; for (let x = 0; x < w; x++) sum[x]! += tmp[o + x]!; }
+  for (let y = 0; y < h; y++) {
+    const o = y * w, a = cl(y + r + 1, h - 1) * w, b = cl(y - r, h - 1) * w;
+    for (let x = 0; x < w; x++) { const v = sum[x]!; out[o + x] = v / k; sum[x] = v + tmp[a + x]! - tmp[b + x]!; }
   }
   return out;
 }
 
 /** Gradiente massimo fra i tre canali: vede anche bordi di pari luminosità ma colore diverso. */
-function edges(img: Img): Float32Array {
+export function edges(img: Img): Float32Array {
   const { width: w, height: h, data } = img, out = new Float32Array(w * h);
   for (let c = 0; c < 3; c++) {
     const ch = new Float32Array(w * h);
@@ -41,7 +46,7 @@ function edges(img: Img): Float32Array {
       const i = y * w + x;
       const gx = b[i - w + 1]! + 2 * b[i + 1]! + b[i + w + 1]! - b[i - w - 1]! - 2 * b[i - 1]! - b[i + w - 1]!;
       const gy = b[i + w - 1]! + 2 * b[i + w]! + b[i + w + 1]! - b[i - w - 1]! - 2 * b[i - w]! - b[i - w + 1]!;
-      const m = Math.hypot(gx, gy);
+      const m = Math.sqrt(gx * gx + gy * gy);
       if (m > out[i]!) out[i] = m;
     }
   }
@@ -130,8 +135,8 @@ function grow(q: Quad, d: number): Quad {
   return q.map((p) => ({ x: c.x + (p.x - c.x) * (1 + d / s), y: c.y + (p.y - c.y) * (1 + d / s) })) as Quad;
 }
 
-/** `er`: raggio di erosione. Se è maggiore di 2 separa le carte che quasi si toccano. */
-function quadsAt(e: Float32Array, w: number, h: number, thr: number, er: number): Found[] {
+/** `radii`: raggi di erosione. Quelli maggiori di 2 separano le carte che quasi si toccano. */
+function quadsAt(e: Float32Array, w: number, h: number, thr: number, radii: number[]): Found[] {
   const n = w * h, wall = new Uint8Array(n);
   for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++)
     if (e[y * w + x]! > thr) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) wall[(y + dy) * w + x + dx] = 1;
@@ -148,11 +153,22 @@ function quadsAt(e: Float32Array, w: number, h: number, thr: number, er: number)
     if (i >= w) put(i - w);
     if (i < n - w) put(i + w);
   }
+  return radii.flatMap((er) => components(lab, w, h, er));
+}
+function components(bg: Int32Array, w: number, h: number, er: number): Found[] {
+  const n = w * h, lab = new Int32Array(n), st = new Int32Array(n);
+  let sp = 0;
   // Erosione: annulla la dilatazione e stacca i ponti sottili fra una carta e l'altra.
-  const bg = new Uint8Array(n);
-  for (let i = 0; i < n; i++) if (lab[i] === -1) bg[i] = 1;
-  const near = boxBlur(bg, w, h, er), fg = new Uint8Array(n);
-  for (let y = er; y < h - er; y++) for (let x = er; x < w - er; x++) if (near[y * w + x]! < 1e-4) fg[y * w + x] = 1;
+  const hit = new Uint8Array(n), fg = new Uint8Array(n), col = new Int32Array(w);
+  for (let y = 0; y < h; y++) for (let x = 0, o = y * w, last = -1e9; x < w; x++) { // sfondo entro er pixel in orizzontale
+    if (bg[o + x] === -1) { if (x - last > er) for (let k = Math.max(0, x - er); k < x; k++) hit[o + k] = 1; last = x; }
+    if (x - last <= er) hit[o + x] = 1;
+  }
+  for (let y = 0; y < h; y++) { // e in verticale, contando le righe
+    const add = y * w, del = (y - 2 * er - 1) * w, mid = (y - er) * w;
+    for (let x = 0; x < w; x++) { col[x]! += hit[add + x]!; if (del >= 0) col[x]! -= hit[del + x]!; }
+    if (y >= 2 * er) for (let x = er; x < w - er; x++) if (!col[x]) fg[mid + x] = 1;
+  }
   const out: Found[] = [];
   let id = 0;
   for (let s = 0; s < n; s++) {
@@ -186,10 +202,10 @@ function quadsAt(e: Float32Array, w: number, h: number, thr: number, er: number)
 const centre = (q: Quad): Pt => ({ x: (q[0].x + q[1].x + q[2].x + q[3].x) / 4, y: (q[0].y + q[1].y + q[2].y + q[3].y) / 4 });
 
 /** Cerca le carte a più soglie di contrasto e tiene, per ogni posizione, il quadrilatero migliore. */
-export function detectCards(img: Img): Found[] {
-  const e = edges(img), { width: w, height: h } = img;
+export function detectCards(img: Img, e: Float32Array = edges(img)): Found[] {
+  const { width: w, height: h } = img;
   const all: Found[] = [];
-  for (const r of w < 500 ? [2] : [2, Math.round(w / 110)]) for (const t of [28, 45, 70, 110, 170, 260]) all.push(...quadsAt(e, w, h, t, r));
+  for (const t of [28, 45, 70, 110, 170, 260]) all.push(...quadsAt(e, w, h, t, w < 500 ? [2] : [2, Math.round(w / 110)]));
   // A parità di forma vince il contorno più grande: evita di prendere il riquadro interno della carta.
   all.sort((a, b) => b.score + Math.min(b.area, 0.5) * 0.4 - (a.score + Math.min(a.area, 0.5) * 0.4));
   const keep: Found[] = [];
@@ -254,9 +270,12 @@ export function strip(img: Img, x0: number, y0: number, x1: number, y1: number, 
 }
 
 /** Contrasto uniformato su tutta la foto: il testo resta leggibile anche fra ombre e riflessi. */
+export const flatRadius = (i: Img): number => Math.max(8, Math.round(Math.min(i.width, i.height) / 48));
 export function flatten(img: Img): Img {
-  const { width: w, height: h } = img, g = gray(img), r = Math.max(8, Math.round(Math.min(w, h) / 48));
-  const mean = boxBlur(g, w, h, r), dev = boxBlur(Float32Array.from(g, (v, i) => Math.abs(v - mean[i]!)), w, h, r), out = new Uint8ClampedArray(w * h * 4);
+  const { width: w, height: h } = img, g = gray(img), r = flatRadius(img);
+  const mean = boxBlur(g, w, h, r), diff = new Float32Array(g.length), out = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < g.length; i++) diff[i] = Math.abs(g[i]! - mean[i]!);
+  const dev = boxBlur(diff, w, h, r);
   for (let i = 0; i < g.length; i++) { out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = 150 + ((g[i]! - mean[i]!) / Math.max(8, dev[i]!)) * 45; out[i * 4 + 3] = 255; }
   return { data: out, width: w, height: h };
 }

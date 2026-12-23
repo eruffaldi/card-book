@@ -12,6 +12,9 @@ Codifica scelta: Base64 su gzip, estratta dopo il caricamento della pagina.
 
 La fotocamera richiede https, localhost o un file aperto da un browser desktop. Altrove si usano Foto e Video.
 
+## Velocità
+`src/engine.ts` sceglie CPU o WebGPU per ogni operazione, misurandole sul dispositivo. La lettura del testo (Tesseract) resta su CPU, con due lettori in parallelo quando ci sono almeno 4 core. Benchmark: sezione **Dati > Velocità**.
+
 ## Pubblicazione
 A ogni push su `main` il workflow **Pubblica** esegue i test, costruisce l'app e la mette su GitHub Pages. Va attivato una volta: **Settings > Pages > Source: GitHub Actions**.
 

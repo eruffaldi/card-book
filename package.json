@@ -16,6 +16,7 @@
     "@supabase/supabase-js": "^2.121.0",
     "@tesseract.js-data/ita": "^1.0.0",
     "@types/node": "^26.6.12",
+    "@webgpu/types": "^0.1.74",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.2.9",
     "libheif-js": "^1.23.7",

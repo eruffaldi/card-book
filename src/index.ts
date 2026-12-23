@@ -1,7 +1,9 @@
 import { Catalog, imageUrl, type Card, type Match } from "./catalog";
 import { LocalStore, csvCell, entryId, merge, parseBackup, type Entry } from "./store";
 import { Cloud, readConfig, syncStore } from "./cloud";
-import { dHash, detectCards, hamming, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
+import { dHash, hamming, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
+import { engine } from "./engine";
+import { benchmark, scene } from "./bench";
 import { identify, ocrReady, unpack } from "./ocr";
 import { decodePhoto } from "./photo";
 
@@ -110,6 +112,8 @@ async function pump() {
   }
   busy = false;
   status();
+  // Una volta per dispositivo, a coda vuota: sceglie dove conviene la GPU.
+  if (engine.gpu && !engine.tuned && !stream) setTimeout(() => { if (!busy && !stream && !engine.tuned) { const t = scene(); void engine.tune(t.photo, t.small, t.quad, 1).catch(console.warn); } }, 1500);
 }
 function choose(it: Item, c: Card | null, sure: boolean) { it.pick = c; it.sure = sure; if (c) it.variant = guessVariant(c); }
 async function confirm(it: Item) {
@@ -182,7 +186,8 @@ async function startCam() {
   await cam.play();
   Object.assign(track, { quad: null, still: 0, last: null, seen: 0 });
   void ocrReady().catch(console.error);
-  tick();
+  await engine.open();
+  void guard(tick);
 }
 function stopCam() {
   clearTimeout(loopT);
@@ -199,11 +204,13 @@ function paint(q: Quad | null, w: number, h: number, ok: boolean) {
   if (!q) g.setLineDash([w / 30, w / 40]);
   g.beginPath(); p.forEach((a, i) => (i ? g.lineTo(a.x, a.y) : g.moveTo(a.x, a.y))); g.closePath(); g.stroke();
 }
-function biggest(img: Img): Quad | null { return detectCards(img).sort((a, b) => b.area - a.area)[0]?.quad ?? null; }
-function tick() {
-  if (!stream) return;
+async function biggest(img: Img): Promise<Quad | null> { return (await engine.detect(img)).sort((a, b) => b.area - a.area)[0]?.quad ?? null; }
+async function tick() {
+  const mine = stream;
+  if (!mine) return;
   if (cam.videoWidth) {
-    const img = grab(cam, cam.videoWidth, cam.videoHeight, 420), q = biggest(img), auto = $<HTMLInputElement>("auto").checked;
+    const img = grab(cam, cam.videoWidth, cam.videoHeight, 420), q = await biggest(img), auto = $<HTMLInputElement>("auto").checked;
+    if (stream !== mine) return; // chiusa durante il calcolo
     if (q) {
       const move = track.quad ? Math.max(...q.map((p, i) => Math.hypot(p.x - track.quad![i]!.x, p.y - track.quad![i]!.y))) : 99;
       track.still = move < img.width * 0.018 ? track.still + 1 : 0;
@@ -213,15 +220,15 @@ function tick() {
       const h = dHash(warp(img, q, 126, 176)), same = !!track.last && hamming(track.last, h) < 16;
       hint(same ? "Presa. Passa alla prossima" : auto ? (track.still ? "Tienila ferma" : "Carta trovata") : "Carta trovata: scatta");
       paint(q, img.width, img.height, same);
-      if (auto && !same && track.still >= 2) { track.last = h; shoot(); }
+      if (auto && !same && track.still >= 2) { track.last = h; await shoot(); }
     } else { track.still = 0; hint("Inquadra una carta nel riquadro"); paint(null, img.width, img.height, false); }
     track.quad = q;
   }
-  loopT = window.setTimeout(tick, 160);
+  if (stream === mine) loopT = window.setTimeout(() => void guard(tick), 90);
 }
-function shoot() {
-  const full = grab(cam, cam.videoWidth, cam.videoHeight, 2600), k = 420 / Math.max(full.width, full.height), small = grab(cam, cam.videoWidth, cam.videoHeight, 420), q = biggest(small);
-  enqueue(warp(full, q ? scaleQuad(q, 1 / k) : guide(full.width, full.height)), forReading(cam, cam.videoWidth, cam.videoHeight), !!q);
+async function shoot() {
+  const full = grab(cam, cam.videoWidth, cam.videoHeight, 2600), k = 420 / Math.max(full.width, full.height), small = grab(cam, cam.videoWidth, cam.videoHeight, 420), whole = forReading(cam, cam.videoWidth, cam.videoHeight), q = await biggest(small);
+  enqueue(await engine.warp(full, q ? scaleQuad(q, 1 / k) : guide(full.width, full.height)), whole, !!q);
   const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
   try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
 }
@@ -231,15 +238,16 @@ const forReading = (src: CanvasImageSource, w: number, h: number) => grab(src, w
 
 /* ---------- Foto e video da file ---------- */
 async function photos(files: File[]) {
+  await engine.open();
   let n = 0;
   for (const f of files) {
     let im: Awaited<ReturnType<typeof decodePhoto>>;
     try { im = await decodePhoto(f); } catch (e) { console.error(e); toast(`${f.name}: ${e instanceof Error ? e.message : String(e)}`); continue; }
     const full = grab(im.source, im.width, im.height, 4096), small = grab(im.source, im.width, im.height, 900), k = full.width / small.width;
-    const found = detectCards(small), whole = found.length < 2 ? forReading(im.source, im.width, im.height) : null;
+    const found = await engine.detect(small), whole = found.length < 2 ? forReading(im.source, im.width, im.height) : null;
     im.close();
-    if (found.length) for (const c of found) enqueue(warp(full, scaleQuad(c.quad, k)), whole);
-    else enqueue(warp(full, guide(full.width, full.height, Math.abs(full.width / full.height - 63 / 88) < 0.06 ? 1 : 0.92)), whole, false);
+    if (found.length) for (const c of found) enqueue(await engine.warp(full, scaleQuad(c.quad, k)), whole);
+    else enqueue(await engine.warp(full, guide(full.width, full.height, Math.abs(full.width / full.height - 63 / 88) < 0.06 ? 1 : 0.92)), whole, false);
     n += Math.max(1, found.length);
     await new Promise((r) => setTimeout(r));
   }
@@ -249,6 +257,7 @@ async function photos(files: File[]) {
 async function videoFile(f: File) {
   const v = el("video", { muted: true, playsInline: true, preload: "auto" }), url = URL.createObjectURL(f);
   try {
+    await engine.open();
     await new Promise<void>((ok, ko) => { v.onloadeddata = () => ok(); v.onerror = () => ko(new Error("formato video non leggibile dal browser")); v.src = url; });
     if (!Number.isFinite(v.duration)) { v.currentTime = 1e7; await new Promise((r) => (v.onseeked = r)); }
     const dur = v.duration, step = Math.max(0.25, dur / 1200);
@@ -259,12 +268,12 @@ async function videoFile(f: File) {
       await new Promise((r) => (v.onseeked = r));
       videoNote = `Analisi del video ${Math.round((t / dur) * 100)}%, carte trovate: ${n + (best ? 1 : 0)}`;
       status();
-      const small = grab(v, v.videoWidth, v.videoHeight, 420), q = biggest(small);
+      const small = grab(v, v.videoWidth, v.videoHeight, 420), q = await biggest(small);
       if (!q) { if (++gap > 1) flush(); continue; }
       gap = 0;
       const mini = warp(small, q, 126, 176), h = dHash(mini);
       if (best && hamming((best as { h: Uint8Array }).h, h) >= 24) flush();
-      const full = grab(v, v.videoWidth, v.videoHeight, 2600), img = warp(full, scaleQuad(q, full.width / small.width)), s = sharpness(img);
+      const full = grab(v, v.videoWidth, v.videoHeight, 2600), img = await engine.warp(full, scaleQuad(q, full.width / small.width)), s = sharpness(img);
       const b = best as { img: Img; s: number; h: Uint8Array; n: number } | null;
       best = !b ? { img, s, h, n: 1 } : s > b.s ? { img, s, h, n: b.n + 1 } : { ...b, n: b.n + 1 };
     }
@@ -486,6 +495,28 @@ async function startCloud() {
   setInterval(() => { if (!document.hidden) schedule(0); }, 60000);
 }
 
+/* ---------- Velocità ---------- */
+const OP: Record<string, string> = { edges: "Ricerca dei bordi", flatten: "Correzione ombre", warp: "Raddrizzamento", detect: "Trovare la carta", ocr: "Lettura del testo", total: "Una foto, tutto compreso" };
+const msec = (v: number | null) => (v === null ? "–" : `${v < 10 ? v.toFixed(1).replace(".", ",") : Math.round(v)} ms`);
+async function speed() {
+  await engine.open();
+  const c = $<HTMLInputElement>("gpuon");
+  $("gpuinfo").textContent = engine.gpu ? `Scheda grafica: ${engine.gpu.label}. L'app la usa solo dove è più veloce del processore.` : "Questo browser non offre WebGPU: si usa il processore.";
+  c.parentElement!.hidden = !engine.gpu; c.checked = !engine.off; c.onchange = () => engine.setOff(!c.checked);
+}
+async function runBench() {
+  const b = $<HTMLButtonElement>("bench"), box = $("benchout");
+  if (busy || videoNote || stream) { toast("Aspetta che finisca la scansione"); return; }
+  b.disabled = true; busy = true; // la coda attende: le misure non si disturbano
+  try {
+    const res = await benchmark(cat, (t) => { b.textContent = t; });
+    const cell = (t: string, p = {}) => el("td", p, t);
+    box.replaceChildren(el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Operazione"), el("th", {}, "CPU"), el("th", {}, "GPU"))), el("tbody", {}, ...res.rows.map((r) => el("tr", {}, cell(OP[r.op] ?? r.op), cell(msec(r.cpu), { className: r.used === "cpu" ? "best" : "" }), cell(msec(r.gpu), { className: r.used === "gpu" ? "best" : "" }))))),
+      el("p", { className: "small soft", style: "margin:8px 0" }, `In grassetto quello che l'app usa. Carta di prova ${res.ok ? "riconosciuta" : "non riconosciuta"}. Lettori di testo in parallelo: ${res.readers}.`),
+      el("button", { onclick: () => guard(async () => { await navigator.clipboard.writeText([navigator.userAgent, `GPU: ${engine.gpu?.label ?? "assente"}${engine.off ? " (disattivata)" : ""}`, `Lettori: ${res.readers}`, ...res.rows.map((r) => `${OP[r.op]}: CPU ${msec(r.cpu)}, GPU ${msec(r.gpu)}, usa ${r.used.toUpperCase()}`)].join("\n")); toast("Risultati copiati"); }) }, "Copia risultati"));
+  } finally { b.disabled = false; b.textContent = "Ripeti il benchmark"; busy = false; void pump(); }
+}
+
 /* ---------- Avvio ---------- */
 function tab(t: string) {
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) { const on = b.dataset.tab === t; b.setAttribute("aria-selected", String(on)); $(b.dataset.tab!).hidden = !on; }
@@ -506,7 +537,7 @@ async function boot() {
   $("catinfo").textContent = `${cat.cards.length.toLocaleString("it")} carte in ${cat.sets.length} espansioni, aggiornato al ${cat.date.split("-").reverse().join("/")}. ${it.length} espansioni hanno i nomi in italiano; per le altre, soprattutto dal 1999 al 2011, il nome è in inglese.`;
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) b.onclick = () => tab(b.dataset.tab!);
   for (const b of document.querySelectorAll<HTMLElement>("[data-close]")) b.onclick = () => b.closest("dialog")!.close();
-  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("shoot").onclick = shoot;
+  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("shoot").onclick = () => void guard(shoot);
   $("manual").onclick = () => openFinder(openDetail);
   files("photo", photos); files("video", (f) => videoFile(f[0]!)); files("imp", (f) => restore(f[0]!));
   $("addall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && x.pick)) { await confirm(i); draw(i); } status(); });
@@ -518,11 +549,13 @@ async function boot() {
   $("fq").oninput = find;
   $("exp").onclick = () => guard(() => download(`backup-carte-${today()}.json`, new Blob([JSON.stringify({ app: "raccoglitore-carte", v: 1, entries: [...coll.values()] })], { type: "application/json" })));
   $("csv").onclick = () => guard(exportCsv);
+  $("bench").onclick = () => guard(runBench);
   addEventListener("beforeunload", (e) => { if (items.some((i) => i.state !== "added")) e.preventDefault(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden && stream) stopCam(); });
   refresh(); status();
   document.documentElement.dataset.ready = "1";
   void guard(startCloud);
+  void guard(speed);
   void window.claude?.use("sample").then(async (s) => { if (s && (await s.limits()).images) { sample = s; items.forEach(draw); status(); } }).catch(() => undefined);
 }
 addEventListener("DOMContentLoaded", () => void boot().catch((e) => { console.error(e); toast(`Avvio non riuscito: ${String(e)}`); }));

@@ -6,7 +6,7 @@ import "fake-indexeddb/auto";
 import { Catalog, normNum, parseNumbers, partial, plain } from "../catalog";
 import { IdbDb, LocalStore, MemoryDb, csvCell, entryId, merge, parseBackup, type Entry } from "../store";
 import { sniff } from "../photo";
-import { detectCards, dHash, hamming, homography, rotate180, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
+import { boxBlur, detectCards, dHash, hamming, homography, rotate180, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
 
 const cat = new Catalog(JSON.parse(gunzipSync(readFileSync(new URL("../assets/catalog.json.gz", import.meta.url))).toString()));
 const entry = (o: Partial<Entry> = {}): Entry => ({ id: "x|Normale|NM", card: "x", variant: "Normale", cond: "NM", qty: 1, note: "", thumb: "", added: "2026-01-01", ...o });
@@ -32,6 +32,11 @@ test("SSR-106 impronta stabile e diversa fra immagini diverse", () => { const a 
 test("SSR-107 doppia rotazione e raddrizzamento conservano l'immagine", () => { const a = scene(60, 80, [rect(20, 30, 0.3, 0)]); assert.deepEqual(rotate180(rotate180(a)).data, a.data); assert.equal(warp(a, rect(30, 40, 0.5, 0), 63, 88).width, 63); });
 
 test("SSR-108 il formato si legge dal contenuto, non dal nome", () => { const b = (t: string) => Uint8Array.from(t, (c) => c.charCodeAt(0)); assert.equal(sniff(b("\0\0\0\x18ftypheic\0\0\0\0")), "HEIC"); assert.equal(sniff(b("\0\0\0\x18ftypmif1\0\0\0\0heic")), "HEIC"); assert.equal(sniff(b("\0\0\0\x18ftypavif\0\0\0\0")), "AVIF"); assert.equal(sniff(b("\xff\xd8\xff\xe0")), "JPEG"); assert.equal(sniff(b("ciao")), ""); });
+
+test("SSR-109 la media mobile veloce coincide con il calcolo diretto", () => {
+  const w = 23, h = 17, src = Float32Array.from({ length: w * h }, (_, i) => (i * 7919) % 256), c = (v: number, m: number) => Math.min(m, Math.max(0, v));
+  for (const r of [1, 5, 12, 30]) { const b = boxBlur(src, w, h, r); for (const [x, y] of [[0, 0], [22, 16], [11, 8], [3, 15], [20, 1]] as const) { let s = 0; for (let j = -r; j <= r; j++) for (let i = -r; i <= r; i++) s += src[c(y + j, h - 1) * w + c(x + i, w - 1)]!; assert.ok(Math.abs(b[y * w + x]! - s / (2 * r + 1) ** 2) < 0.01, `r=${r} ${x},${y}`); } }
+});
 
 test("SSR-201 legge i numeri anche con errori tipici", () => {
   assert.deepEqual(parseNumbers("MEW IT 006/165"), [{ num: "6", total: "165" }]);

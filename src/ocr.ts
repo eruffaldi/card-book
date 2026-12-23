@@ -1,7 +1,8 @@
 /** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
 import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
-import { flatten, strip, rotate180 } from "./vision";
+import { strip, rotate180 } from "./vision";
+import { engine } from "./engine";
 import type { Catalog, Match, Reading } from "./catalog";
 
 export async function unpack(id: string, gz = true): Promise<Uint8Array<ArrayBuffer>> {
@@ -12,33 +13,38 @@ export async function unpack(id: string, gz = true): Promise<Uint8Array<ArrayBuf
   if (!gz) return u;
   return new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
 }
-let ready: Promise<Tesseract.Worker> | undefined;
-export function ocrReady(): Promise<Tesseract.Worker> {
+/** Due lettori se il dispositivo regge: nome e numero si leggono insieme. */
+const READERS = (navigator.hardwareConcurrency ?? 2) >= 4 && ((navigator as { deviceMemory?: number }).deviceMemory ?? 8) >= 4 ? 2 : 1;
+let ready: Promise<Tesseract.Worker[]> | undefined;
+export function ocrReady(): Promise<Tesseract.Worker[]> {
   return (ready ??= (async () => {
     const [code, lang] = await Promise.all([unpack("p-tesseract"), unpack("p-ita")]);
     const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    return Promise.all(Array.from({ length: READERS }, async () => {
     const w = await Tesseract.createWorker([{ code: "ita", data: lang }] as never, 1, { workerPath: url, workerBlobURL: false, corePath: "incluso.js", cacheMethod: "none", gzip: false, errorHandler: (e: unknown) => console.error(e) });
     await w.setParameters({ preserve_interword_spaces: "1", user_defined_dpi: "300" });
     return w;
+    }));
   })());
 }
-function canvas(img: Img): HTMLCanvasElement {
-  const c = document.createElement("canvas");
-  c.width = img.width; c.height = img.height;
-  c.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
-  return c;
+/** Immagine grigia in PGM: evita la compressione PNG, che da sola costava più della preparazione. */
+export function pgm(img: Img): Uint8Array {
+  const head = new TextEncoder().encode(`P5\n${img.width} ${img.height}\n255\n`), n = img.width * img.height, out = new Uint8Array(head.length + n);
+  out.set(head);
+  for (let i = 0, j = head.length; i < n; i++, j++) out[j] = img.data[i * 4]!;
+  return out;
 }
-async function read(img: Img, psm: string): Promise<string> {
-  const w = await ocrReady();
+export async function read(img: Img, psm: string, reader = 0): Promise<string> {
+  const ws = await ocrReady(), w = ws[reader % ws.length]!;
   await w.setParameters({ tessedit_pageseg_mode: psm as Tesseract.PSM });
-  return (await w.recognize(canvas(img))).data.text.replace(/\s+/g, " ").trim();
+  return (await w.recognize(pgm(img) as never)).data.text.replace(/\s+/g, " ").trim();
 }
 export interface Identified { reading: Reading; matches: Match[]; flipped: boolean }
 
 async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; matches: Match[] }> {
-  const name = await read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6");
+  const first = read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6");
   // Numero in basso a sinistra sulle carte recenti, a destra su quelle fino a Sole e Luna.
-  const left = await read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6");
+  const [name, left] = (await ocrReady()).length > 1 ? await Promise.all([first, read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6", 1)]) : [await first, await read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6")];
   let reading: Reading = { name, bottom: left }, matches = cat.identify(reading);
   if (!matches[0]?.sure) {
     const right = await read(strip(card, 0.5, 0.905, 0.97, 0.985, 2.2), "6");
@@ -55,7 +61,7 @@ async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; mat
 }
 /** Legge tutta la foto, senza sapere dov'è la carta: serve quando il bordo è tagliato, in ombra o confuso col fondo. */
 async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
-  const text = await read(flatten(photo), "11"), reading = { name: text, bottom: text, body: text };
+  const text = await read(await engine.flatten(photo), "11"), reading = { name: text, bottom: text, body: text };
   return { reading, matches: cat.identify(reading), flipped: false };
 }
 /** `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato. */
