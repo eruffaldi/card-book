@@ -331,6 +331,41 @@ export function resize(img: Img, w: number): Img {
   return { data: out, width: w, height: h };
 }
 
+/**
+ * Ritaglio stretto attorno a una scritta piccola in posizione nota (numero o sigla dell'espansione).
+ * Toglie la sfumatura riga per riga, cancella cornici e pezzi che toccano il margine, aggiunge un bordo bianco.
+ */
+export function label(img: Img, x0: number, y0: number, x1: number, y1: number, scale: number, negative = false): Img {
+  const { width: W, height: H, data } = img, X = Math.round(x0 * W), Y = Math.round(y0 * H), wide = negative ? scale * 1.5 : scale /* la sigla è in un carattere molto stretto */, w = Math.round((x1 - x0) * W * wide), h = Math.round((y1 - y0) * H * scale), f = new Float32Array(w * h);
+  const at = (x: number, y: number) => { const i = (y * W + x) * 4; return data[i]! * 0.3 + data[i + 1]! * 0.59 + data[i + 2]! * 0.11; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const u = Math.min(W - 1.001, X + x / wide), v = Math.min(H - 1.001, Y + y / scale), ix = u | 0, iy = v | 0, a = u - ix, b = v - iy;
+    f[y * w + x] = (at(ix, iy) * (1 - a) + at(ix + 1, iy) * a) * (1 - b) + (at(ix, iy + 1) * (1 - a) + at(ix + 1, iy + 1) * a) * b;
+  }
+  if (!negative) for (let y = 0; y < h; y++) { // le barre metalliche sfumano in verticale: ogni riga ha il suo fondo
+    const row = f.subarray(y * w, (y + 1) * w), paper = Math.max(20, Float32Array.from(row).sort()[Math.floor(w * 0.8)]!);
+    for (let x = 0; x < w; x++) row[x] = (row[x]! / paper) * 200;
+  }
+  const q = Float32Array.from(f).sort(), lo = q[Math.floor(q.length * 0.03)]!, hi = q[Math.floor(q.length * 0.97)]!, dark = new Uint8Array(w * h);
+  for (let i = 0; i < f.length; i++) { const v = Math.max(0, Math.min(255, ((f[i]! - lo) / Math.max(24, hi - lo)) * 255)); f[i] = negative ? 255 - v : v; dark[i] = f[i]! < 140 ? 1 : 0; }
+  // Le lettere non toccano il margine e non sono larghe quasi quanto il ritaglio: il resto è cornice.
+  const r = runs(dark, w, h), x2 = new Int32Array(r.n).fill(-1), x1s = new Int32Array(r.n).fill(w), edge = new Uint8Array(r.n);
+  for (let i = 0; i < r.n; i++) { const k = r.root[i]!; x1s[k] = Math.min(x1s[k]!, r.a[i]!); x2[k] = Math.max(x2[k]!, r.b[i]!); if (r.a[i] === 0 || r.b[i] === w || r.y[i] === 0 || r.y[i] === h - 1) edge[k] = 1; }
+  for (let i = 0; i < r.n; i++) { const k = r.root[i]!; if (edge[k] || x2[k]! - x1s[k]! > w * 0.55) f.fill(255, Math.max(0, r.y[i]! * w + r.a[i]! - 2), r.y[i]! * w + r.b[i]! + 2); }
+  if (negative) { // sigla in un riquadro: restano solo le lettere grandi e scure, non la cornice né il piccolo "IT"
+    const top = new Int32Array(r.n).fill(h), end = new Int32Array(r.n), min = new Float32Array(r.n).fill(255);
+    for (let i = 0; i < r.n; i++) { const k = r.root[i]!; top[k] = Math.min(top[k]!, r.y[i]!); end[k] = Math.max(end[k]!, r.y[i]! + 1); for (let x = r.a[i]!; x < r.b[i]!; x++) min[k] = Math.min(min[k]!, f[r.y[i]! * w + x]!); }
+    const ok = (k: number) => !edge[k] && x2[k]! - x1s[k]! <= w * 0.55 && min[k]! < 70, tall = (k: number) => end[k]! - top[k]!;
+    let max = 0;
+    for (let i = 0; i < r.n; i++) if (r.root[i] === i && ok(i)) max = Math.max(max, tall(i));
+    const g = f.slice(); f.fill(255);
+    for (let i = 0; i < r.n; i++) { const k = r.root[i]!; if (ok(k) && tall(k) > max * 0.8) for (let y = Math.max(0, r.y[i]! - 2); y <= Math.min(h - 1, r.y[i]! + 2); y++) for (let x = Math.max(0, r.a[i]! - 2); x < Math.min(w, r.b[i]! + 2); x++) f[y * w + x] = Math.min(f[y * w + x]!, g[y * w + x]!); }
+  }
+  const P = 24, ow = w + 2 * P, out = new Uint8ClampedArray(ow * (h + 2 * P) * 4).fill(255);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const o = ((y + P) * ow + x + P) * 4; out[o] = out[o + 1] = out[o + 2] = f[y * w + x]!; }
+  return { data: out, width: ow, height: h + 2 * P };
+}
+
 /** Varianza del laplaciano: più è alta, più l'immagine è nitida. */
 export function sharpness(img: Img): number {
   const g = gray(img), { width: w, height: h } = img;

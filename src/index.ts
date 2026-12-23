@@ -82,13 +82,13 @@ function guide(w: number, h: number, fill = 0.8): Quad {
 const jpeg = (img: Img, w: number, q: number) => { const s = toCanvas(img), c = el("canvas", { width: w, height: Math.round((w * img.height) / img.width) }); const g = c.getContext("2d")!; g.imageSmoothingQuality = "high"; g.drawImage(s, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", q); };
 
 /* ---------- Coda di riconoscimento ---------- */
-interface Item { id: number; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void> }
+interface Item { id: number; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void> }
 let items: Item[] = [], seq = 0, busy = false, videoNote = "";
 const direct = () => $<HTMLInputElement>("direct").checked;
 
 /** `photo` è la foto intera, solo quando contiene una carta sola. */
 function enqueue(img: Img, photo: Img | null = null, found = true) {
-  const it: Item = { id: ++seq, img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }) };
+  const it: Item = { id: ++seq, img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }) };
   items.unshift(it);
   $("queue").prepend(it.node);
   draw(it);
@@ -103,9 +103,9 @@ async function pump() {
     try {
       const r = await identify(it.img!, cat, it.photo, it.found);
       if (r.flipped) { it.img = rotate180(it.img!); it.thumb = jpeg(it.img, 300, 0.8); }
-      it.matches = r.matches;
       it.read = [r.reading.name, r.reading.bottom].join(" ").replace(/\s+/g, " ").trim();
-      choose(it, r.matches[0]?.card ?? null, !!r.matches[0]?.sure);
+      it.hint = cat.hint(`${r.reading.bottom} ${r.reading.name}`);
+      take(it, r.matches);
       it.state = "done";
       if (it.sure && direct() && items.includes(it)) await confirm(it);
     } catch (e) { console.error(e); it.state = "done"; it.read = "Lettura non riuscita"; }
@@ -116,6 +116,8 @@ async function pump() {
   // Una volta per dispositivo, a coda vuota: sceglie dove conviene la GPU.
   if (engine.gpu && !engine.tuned && !stream) setTimeout(() => { if (!busy && !stream && !engine.tuned) { const t = scene(); void engine.tune(t.photo, t.small, t.quad, 1).catch(console.warn); } }, 1500);
 }
+/** Precompila la scelta solo se gli indizi bastano; se è chiaro solo il nome, sceglie l'utente. */
+function take(it: Item, m: Match[]) { it.matches = m; const t = m[0]; if (t?.level === "likely") choose(it, t.card, t.sure); else choose(it, null, false); }
 function choose(it: Item, c: Card | null, sure: boolean) { it.pick = c; it.sure = sure; if (c) it.variant = guessVariant(c); }
 async function confirm(it: Item) {
   if (!it.pick || it.state === "added") return;
@@ -140,15 +142,16 @@ function draw(it: Item) {
   else {
     const p = it.pick;
     if (p) b.append(el("h3", {}, p.name), el("p", {}, `${label(p)}, ${p.rarity.toLowerCase()}`), el("p", { className: `state ${it.sure ? "ok" : "warn"}` }, it.sure ? "Riconosciuta" : "Controlla che sia lei"));
+    else if (it.matches.length) b.append(el("h3", {}, `${it.matches[0]!.card.name}: quale?`), el("p", { className: "state warn" }, "Il nome si legge, il numero no. Tocca la carta giusta."));
     else b.append(el("h3", {}, "Non riconosciuta"), el("p", { className: "soft" }, "Cercala a mano oppure rifai la foto più da vicino, senza riflessi."));
     if (it.read && !it.sure) b.append(el("p", { className: "small soft", style: "overflow-wrap:anywhere" }, `Testo letto: ${it.read.slice(0, 90)}`));
     const opts = it.matches.map((m) => m.card);
     if (p && !opts.includes(p)) opts.unshift(p);
-    if (opts.length > 1) b.append(el("div", { className: "alts" }, ...opts.map((c) => { const x = el("button", { title: `${c.name}, ${label(c)}`, onclick: () => { choose(it, c, true); draw(it); status(); } }, face(c), `${c.set.name}`); x.setAttribute("aria-pressed", String(c === p)); return x; })));
+    if (opts.length > 1 || (!p && opts.length)) b.append(el("div", { className: "alts" }, ...opts.map((c) => { const x = el("button", { title: `${c.name}, ${label(c)}`, onclick: () => { choose(it, c, true); draw(it); status(); } }, face(c), `${c.set.name} ${c.num}`); x.setAttribute("aria-pressed", String(c === p)); return x; })));
     if (p) b.append(el("div", { className: "fields" }, select(VARIANTS.map((v) => [v, v]), it.variant, "Versione", (v) => (it.variant = v)), select(CONDS, it.cond, "Stato", (v) => (it.cond = v)),
       el("input", { type: "number", min: "1", max: "999", value: String(it.qty), ariaLabel: "Quantità", oninput: (e) => (it.qty = Math.max(1, Math.min(999, Math.round(+(e.target as HTMLInputElement).value) || 1))) })));
     b.append(el("div", { className: "row" }, p && el("button", { className: "main", onclick: () => guard(async () => { await confirm(it); draw(it); status(); }) }, "Aggiungi"),
-      el("button", { onclick: () => openFinder((c) => { choose(it, c, true); draw(it); status(); }, p?.name ?? "") }, "Cerca"),
+      el("button", { onclick: () => openFinder((c) => { choose(it, c, true); draw(it); status(); }, p?.name ?? it.matches[0]?.card.name ?? it.hint) }, "Cerca"),
       sample && !it.sure && el("button", { onclick: () => guard(() => ask(it)) }, "Chiedi a Claude"), el("button", { onclick: () => removeItem(it) }, "Scarta")));
   }
   it.node.replaceChildren(shot, b);
@@ -163,7 +166,7 @@ async function ask(it: Item) {
     const r = (await sample.json('Leggi questa carta Pokémon in italiano. Rispondi solo con JSON {"nome": string, "numero": string, "ps": number, "sigla": string, "attacchi": string[]}. "numero" è il numero da collezione stampato in basso, es. "025/165" o "SWSH123"; "sigla" è il codice dell\'espansione vicino al numero, se c\'è. Usa "" per ciò che non si legge, non indovinare.', { images: [blob], modelTier: "default" })) as Record<string, unknown>;
     const s = (k: string) => (typeof r?.[k] === "string" || typeof r?.[k] === "number" ? String(r[k]) : "");
     const m = cat.identify({ name: `${s("nome")} ${s("ps")}`, bottom: `${s("sigla")} ${s("numero")}`, body: Array.isArray(r?.attacchi) ? r.attacchi.join(" ") : "" });
-    if (m.length) { it.matches = m; choose(it, m[0]!.card, m[0]!.sure); } else toast("Neanche Claude ha trovato la carta");
+    if (m.length) take(it, m); else toast("Neanche Claude ha trovato la carta");
     it.read = `${s("nome")} ${s("numero")}`.trim();
   } finally { it.state = "done"; draw(it); status(); }
 }

@@ -6,7 +6,7 @@ import "fake-indexeddb/auto";
 import { Catalog, normNum, parseNumbers, partial, plain } from "../catalog";
 import { IdbDb, LocalStore, MemoryDb, csvCell, entryId, merge, parseBackup, type Entry } from "../store";
 import { sniff } from "../photo";
-import { boxBlur, detectCards, dHash, hamming, homography, rotate180, runs, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
+import { boxBlur, detectCards, dHash, hamming, homography, label, rotate180, runs, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
 
 const cat = new Catalog(JSON.parse(gunzipSync(readFileSync(new URL("../assets/catalog.json.gz", import.meta.url))).toString()));
 const entry = (o: Partial<Entry> = {}): Entry => ({ id: "x|Normale|NM", card: "x", variant: "Normale", cond: "NM", qty: 1, note: "", thumb: "", added: "2026-01-01", ...o });
@@ -75,8 +75,28 @@ test("SSR-210 ricerca manuale per nome, numero ed espansione", () => { assert.ok
 const local = (n = "m") => new LocalStore(new MemoryDb(), n), idb = async (n: string) => new LocalStore(await IdbDb.open(n), n);
 const CLUTTER = "VEDI dl ATI vili il #92) WI i ASE;] FI Braixen LA 100 @ E SN o ir ia N e un i Lanciafiamme 807 és: Scarta un'Energia da questo Pokémon, resistenza ritirata. AHL Toigo Kasai";
 test("SSR-211 riconosce la carta dal testo di tutta la foto, pieno di rumore", () => { const t = `${CLUTTER} ta: Rin) 012/086 ®`, m = cat.identify({ name: t, bottom: t, body: t })[0]!; assert.equal(m.card.id, "me04-012"); assert.ok(m.sure); });
-test("SSR-212 sigla, numero e totale bastano anche senza nome", () => { const m = cat.identify({ name: "", bottom: "J CRI IT 012/086" })[0]!; assert.equal(m.card.id, "me04-012"); assert.ok(m.sure); assert.ok(!cat.identify({ name: "", bottom: "012/086" })[0]!.sure); });
+test("SSR-212 sigla, numero e totale bastano anche senza nome", () => { const m = cat.identify({ name: "", bottom: "J CRI IT 012/086" })[0]!; assert.equal(m.card.id, "me04-012"); assert.ok(m.sure); assert.equal(cat.identify({ name: "", bottom: "012/086" }).length, 0); assert.equal(cat.hint("xx 012/086"), "12/86"); });
 test("SSR-213 nomi di una lettera e anni non creano certezze dal rumore", () => { assert.ok(cat.identify({ name: CLUTTER, bottom: "©2026 N 021/030", body: "" }).every((m) => !m.sure || m.card.name !== "N")); assert.equal(parseNumbers("©2026").length, 0); });
+test("SSR-214 testo illeggibile: nessuna proposta, nemmeno con numeri casuali", () => {
+  let seed = 7; const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n, bits = ["il", "Ii", "di", "REA", "ie", "|", "un", "HH}", "pa", "N", "ti", "sa", "lon", "Ma", "ge", "to", "NO", "AN", "aci", "ro", "que", "vol"];
+  const word = () => bits[rnd(bits.length)]!, noise = (n: number) => Array.from({ length: n }, word).join(" "), bad: string[] = [];
+  for (let i = 0; i < 150; i++) {
+    const num = `${1 + rnd(180)}/${[86, 102, 131, 142, 165, 18][rnd(6)]}`, long = `${noise(60)} ${num} ${noise(10)}`;
+    for (const x of [{ name: noise(5), bottom: `${noise(4)} ${num}` }, { name: long, bottom: long, body: long }]) for (const m of cat.identify(x).slice(0, 1)) bad.push(`${m.card.name} ${m.card.id} ${m.why.join()}`);
+  }
+  assert.ok(bad.length <= 3, `${bad.length}: ${bad.slice(0, 8).join("; ")}`);
+});
+test("SSR-215 solo il nome: stampe di quel nome, nessuna preselezionata", () => { const m = cat.identify({ name: "Braixen PS 100", bottom: "" }); assert.ok(m.length > 0 && m.every((x) => x.card.name === "Braixen" && x.level === "name" && x.card.hp === 100)); });
+test("SSR-219 una parola uguale a una sigla ma lontana dal numero non conta", () => assert.ok(cat.identify({ name: "narola hacia", bottom: " 001 \n i PRE AGO RE 9 A", tag: "001" }).every((m) => m.level !== "likely")));
+test("SSR-218 un nome corto senza altri indizi non si propone", () => assert.equal(cat.identify({ name: "PEPE I EN o IRE RO", bottom: "" }).length, 0));
+test("SSR-216 le alternative restano vicine alla proposta", () => { const m = cat.identify({ name: "Charizard-ex PS 330", bottom: "006/165" }); assert.ok(m[0]!.sure && m.every((x) => /charizard/i.test(x.card.name)), m.map((x) => x.card.name).join()); });
+test("SSR-217 energia senza totale: bastano sigla e numero", () => { const m = cat.identify({ name: "Energia base ENERGIA", bottom: "SVE 001", tag: "001" }); assert.equal(m[0]!.card.id, "sve-001"); assert.ok(m[0]!.sure); assert.equal(cat.identify({ name: "Energia base", bottom: "001", tag: "001" }).filter((x) => x.sure).length, 0); assert.equal(cat.knownCode("SVEI T"), "SVE"); });
+test("SSR-112 il ritaglio della scritta cancella cornici e pezzi sul margine", () => {
+  const s: Img = { data: new Uint8ClampedArray(100 * 40 * 4).fill(210), width: 100, height: 40 }, box = (x: number, y: number, w: number, h: number) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) s.data.set([20, 20, 20], (j * 100 + i) * 4); };
+  box(0, 5, 6, 30); box(20, 12, 4, 14); box(30, 12, 4, 14); box(10, 34, 85, 2);
+  const l = label(s, 0, 0, 1, 1, 1), dark = (x: number, y: number) => l.data[((y + 24) * l.width + x + 24) * 4]! < 100;
+  assert.ok(dark(22, 18) && dark(32, 18)); assert.ok(!dark(2, 18) && !dark(50, 34));
+});
 test("SSR-301 il database conserva, aggiorna e cancella", async () => { const s = await idb("t1"); await s.put(entry()); await s.put(entry({ qty: 3 })); assert.equal((await s.all())[0]!.qty, 3); await s.remove("x|Normale|NM"); assert.equal((await s.all()).length, 0); await s.replace([entry({ id: "a" }), entry({ id: "b" })]); assert.equal((await (await idb("t1")).all()).length, 2); });
 test("SSR-302 memoria di riserva con la stessa interfaccia", async () => { const s = local(); await s.put(entry()); assert.equal((await s.all()).length, 1); assert.equal(s.durable, false); });
 test("SSR-306 una raccolta della prima versione si apre e risulta da inviare", async () => {

@@ -2,8 +2,10 @@
 export interface SetInfo { id: string; name: string; serie: string; serieName: string; official: number; date: string; code: string; english: boolean; cards: Card[] }
 export interface Card { id: string; num: string; name: string; nameId: number; rarity: string; hp: number; kind: "Pokémon" | "Allenatore" | "Energia"; types: string[]; attacks: number[]; dex: number; illustrator: string; set: SetInfo }
 interface Raw { v: number; date: string; names: string[]; rarities: string[]; types: string[]; attacks: string[]; illustrators: string[]; sets: { i: string; n: string; s: string; sn: string; o: number; d: string; a: string; e: number; c: [string, number, number, number, number | number[], number[], number, number][] }[] }
-export interface Reading { name: string; bottom: string; body?: string }
-export interface Match { card: Card; score: number; sure: boolean; why: string[] }
+/** `tag`: solo il numero, letto nel suo punto esatto. Alcune carte (energie, promo) non stampano il totale. */
+export interface Reading { name: string; bottom: string; body?: string; tag?: string }
+/** `likely`: indizi indipendenti concordano, si può proporre. `name`: il nome è chiaro ma non quale stampa, sceglie l'utente. */
+export interface Match { card: Card; score: number; sure: boolean; level: "likely" | "name"; why: string[] }
 
 const RARITY: Record<string, string> = { Common: "Comune", Uncommon: "Non comune", Rare: "Rara", "Double rare": "Doppia rara", "Ultra Rare": "Ultra rara", "Secret Rare": "Segreta", "Illustration rare": "Illustrazione rara", "Special illustration rare": "Illustrazione rara speciale", "Hyper rare": "Iper rara", Promo: "Promo", None: "Senza rarità", "Holo Rare": "Rara holo", "Rare Holo": "Rara holo", "Shiny rare": "Shiny rara", "Shiny Ultra Rare": "Shiny ultra rara", "Radiant Rare": "Radiante", "Amazing Rare": "Straordinaria" };
 const TYPE: Record<string, string> = { Grass: "Erba", Fire: "Fuoco", Water: "Acqua", Lightning: "Lampo", Psychic: "Psico", Fighting: "Lotta", Darkness: "Oscurità", Metal: "Metallo", Dragon: "Drago", Fairy: "Folletto", Colorless: "Incolore" };
@@ -75,20 +77,28 @@ export class Catalog {
     }
   }
 
-  /** Ordina le carte più probabili. "Sicura" solo se numero, totale e nome concordano senza rivali. */
-  identify(r: Reading, limit = 6): Match[] {
-    const nums = parseNumbers(r.bottom), name = plain(r.name), body = plain(r.body ?? ""), words = new Set(r.bottom.toUpperCase().split(/[^A-Z0-9]+/).flatMap((w) => [w, w.replace(/(IT|I?N|T)$/, "")])); // "CRI IT" può uscire attaccato: CRIIT, CRIN
+  /** Restituisce solo carte con indizi solidi: meglio nessuna proposta che una sbagliata. "Sicura" solo se numero, totale e nome concordano senza rivali. */
+  identify(r: Reading, limit = 8): Match[] {
+    const nums = parseNumbers(r.bottom), name = plain(r.name), body = plain(r.body ?? "");
+    // La sigla vale solo se precede il numero, come sulla carta: "PRE" o "SIT" isolati nel testo sono parole qualunque.
+    const words = new Set<string>();
+    for (const m of r.bottom.toUpperCase().matchAll(/([A-Z\d]{3,7})(?:[^A-Z\d\n]{1,3}[A-Z]{1,2})?[^A-Z\d\n]{0,4}[\dO]{2,3}(?![A-Z\d])/g)) for (const w of [m[1]!, m[1]!.replace(/(IT|I?N|T|I)$/, "")]) words.add(w); // "CRI IT" può uscire attaccato: CRIIT, CRIN
+    const bare = /^\W*(?:[A-Z]{3,5}\W*(?:[A-Z]{1,2}\W+)?)?([\dO]{3})(?![\dA-Z/])/.exec((r.tag ?? "").toUpperCase()), only = bare && !(r.tag ?? "").includes("/") ? normNum(bare[1]!.replace(/O/g, "0")) : "";
+    if (only) for (const st of this.sets) if (st.code.length > 2 && words.has(st.code)) for (const c of st.cards) if (normNum(c.num) === only) nums.push({ num: only, total: String(st.official) });
     const hp = [...r.name.matchAll(/(\d{2,3})/g)].map((m) => +m[1]!);
     const noisy = name.length > 160; // foto intera: i nomi di 3-4 lettere si trovano per caso
     const sim = this.names.map((n) => (name && n ? partial(n, name) * (noisy && n.length < 5 ? 0.75 : 1) : 0));
+    // Se si legge "Charizard-ex", "Charizard" da solo non è in gara; lo stesso per Mew dentro Mewtwo.
+    const strong = sim.flatMap((v, i) => (v >= 0.85 ? [i] : []));
+    for (const i of strong) if (strong.some((j) => this.names[j]!.length > this.names[i]!.length && this.names[j]!.includes(this.names[i]!) && sim[j]! >= sim[i]! - 0.05)) sim[i]! *= 0.8;
     const pool = new Set<Card>();
     for (const n of nums) for (const c of this.byNum.get(n.num) ?? []) pool.add(c);
     for (let i = 0; i < sim.length; i++) if (sim[i]! >= 0.7) for (const c of this.byName.get(i) ?? []) pool.add(c);
     const attack = new Map<number, number>();
-    const out: Match[] = [];
+    const out: (Match & { hp: boolean; att: number })[] = [];
     for (const c of pool) {
       const k = normNum(c.num), why: string[] = [];
-      let score = 0, full = false;
+      let score = 0, full = false, att = 0;
       const s = this.names[c.nameId]!.length > 2 ? sim[c.nameId]! : sim[c.nameId]! * 0.6, long = Math.min(1, this.names[c.nameId]!.length / 10);
       for (const n of nums) if (n.num === k) {
         const digits = n.total.replace(/^[A-Z]+/, "");
@@ -103,21 +113,39 @@ export class Catalog {
       if (s > 0.5) { score += 0.4 * s * s + 0.04 * long * s; why.push(`nome ${Math.round(s * 100)}%`); }
       const code = c.set.code.length > 2 && words.has(c.set.code);
       if (code) { score += full ? 0.25 : 0.1; why.push("sigla"); }
-      if (c.hp && hp.includes(c.hp)) { score += 0.05; why.push("PS"); }
+      const ps = c.hp > 0 && hp.includes(c.hp);
+      if (ps) { score += 0.05; why.push("PS"); }
       if (body && c.attacks.length) {
         let a = 0;
         for (const i of c.attacks) { let v = attack.get(i); if (v === undefined) { v = partial(this.attacks[i]!, body); attack.set(i, v); } a += v > 0.72 ? v : 0; }
-        a /= c.attacks.length;
+        a /= c.attacks.length; att = a;
         if (a) { score += 0.22 * a; why.push("attacchi"); }
       }
       if (/[☆★δ]/.test(c.name)) score -= 0.01; // a parità, prima la carta comune
-      out.push({ card: c, score, sure: full && ((s >= 0.7 && this.names[c.nameId]!.length > 2) || code), why });
+      const len = this.names[c.nameId]!.length, clear = noisy ? s >= 0.85 && len > 3 && (ps || att > 0 || code) : s >= 0.85 && (len > 5 || ((len > 3 || s === 1) && len > 2 && (ps || code)));
+      const likely = (full && (s >= 0.55 || code || (ps && att > 0.5))) || (clear && code && score > 0.6);
+      if (likely || clear) out.push({ card: c, score, sure: full && ((s >= 0.7 && len > 2) || code), level: likely ? "likely" : "name", why, hp: ps, att });
     }
     out.sort((a, b) => b.score - a.score || b.card.set.date.localeCompare(a.card.set.date));
     if (out[0]?.sure && out[1] && out[0].score - out[1].score < 0.06) out[0].sure = false;
     for (const m of out.slice(1)) m.sure = false;
-    return out.slice(0, limit).filter((m) => m.score > 0.12);
+    let keep = out.filter((m) => m.level === "likely");
+    if (keep.length) keep = keep.filter((m) => m.score > keep[0]!.score - 0.2);
+    else if (out[0]) {
+      // Solo il nome: le stampe di quel nome, ristrette con PS e attacchi quando si leggono.
+      const top = out[0].card.nameId;
+      keep = out.filter((m) => m.card.nameId === top);
+      for (const test of [(m: { hp: boolean }) => m.hp, (m: { att: number }) => m.att > 0.5] as ((m: { hp: boolean; att: number }) => boolean)[]) if (keep.some(test)) keep = keep.filter(test);
+      if (keep.length === 1 && keep[0]!.hp && keep[0]!.att > 0.5) keep[0]!.level = "likely";
+    }
+    return keep.slice(0, limit).map(({ card, score, sure, level, why }) => ({ card, score, sure, level, why }));
   }
+
+  /** Sigla di un'espansione conosciuta, se il testo ne contiene una. */
+  knownCode(text: string): string { for (const w of text.toUpperCase().split(/[^A-Z0-9]+/)) for (const x of [w, w.replace(/(IT|I?N|T|I)$/, "")]) if (x.length > 2 && this.sets.some((s) => s.code === x)) return x; return ""; }
+
+  /** Numero letto con un totale che esiste davvero: utile per avviare la ricerca a mano. */
+  hint(text: string): string { const n = parseNumbers(text).find((x) => !x.guess && x.total && this.sets.some((s) => s.official === +x.total.replace(/\D/g, ""))); return n ? `${n.num}/${n.total}` : ""; }
 
   /** Ricerca manuale: nome, numero ("6/165"), nome del set, in qualsiasi combinazione. */
   search(q: string, limit = 40): Card[] {

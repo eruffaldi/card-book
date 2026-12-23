@@ -1,7 +1,7 @@
 /** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
 import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
-import { resize, strip, rotate180 } from "./vision";
+import { label, resize, strip, rotate180 } from "./vision";
 import { engine } from "./engine";
 import type { Catalog, Match, Reading } from "./catalog";
 
@@ -42,19 +42,20 @@ export async function read(img: Img, psm: string, reader = 0): Promise<string> {
 export interface Identified { reading: Reading; matches: Match[]; flipped: boolean }
 
 async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; matches: Match[] }> {
-  const first = read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6");
-  // Numero in basso a sinistra sulle carte recenti, a destra su quelle fino a Sole e Luna.
-  const [name, left] = (await ocrReady()).length > 1 ? await Promise.all([first, read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6", 1)]) : [await first, await read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6")];
-  let reading: Reading = { name, bottom: left }, matches = cat.identify(reading);
+  const two = (await ocrReady()).length > 1, both = async (a: () => Promise<string>, b: () => Promise<string>): Promise<[string, string]> => (two ? Promise.all([a(), b()]) : [await a(), await b()]);
+  const n = two ? 1 : 0;
+  // Dal 2020 numero e sigla stanno in basso a sinistra, sempre nello stesso punto: si leggono da soli, senza disturbi.
+  const [name, tag] = await both(() => read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6"), () => read(label(card, 0.15, 0.937, 0.315, 0.974, 4), "7", n));
+  let reading: Reading = { name, bottom: tag, tag }, matches = cat.identify(reading);
+  if (matches[0]?.sure) return { reading, matches };
+  const [code, left] = await both(() => read(label(card, 0.085, 0.934, 0.168, 0.972, 4, true), "7"), () => read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6", n));
+  const known = cat.knownCode(code) || cat.knownCode(tag);
+  reading = { name, bottom: `${known} ${tag} \n ${left}`, tag };
+  matches = cat.identify(reading);
   if (!matches[0]?.sure) {
-    const right = await read(strip(card, 0.5, 0.905, 0.97, 0.985, 2.2), "6");
-    reading = { name, bottom: `${left} \n ${right}` };
-    matches = cat.identify(reading);
-  }
-  if (!matches[0]?.sure && (matches[0]?.score ?? 0) > 0.3) {
-    // Il nome si legge ma il numero no: seconda lettura della fascia bassa, più grande e a testo sparso.
-    const again = await read(strip(card, 0.03, 0.92, 0.97, 0.98, 3), "11");
-    reading = { name, bottom: `${reading.bottom} \n ${again}` };
+    // A destra sulle carte fino a Sole e Luna.
+    const [right, again] = await both(() => read(strip(card, 0.5, 0.905, 0.97, 0.985, 2.2), "6"), () => read(strip(card, 0.03, 0.92, 0.97, 0.98, 3), "11", n));
+    reading = { ...reading, bottom: `${reading.bottom} \n ${right} \n ${again}` };
     matches = cat.identify(reading);
   }
   return { reading, matches };
