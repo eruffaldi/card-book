@@ -4,11 +4,12 @@ import { Cloud, readConfig, syncStore } from "./cloud";
 import { dHash, hamming, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
 import { engine } from "./engine";
 import { benchmark, scene } from "./bench";
-import { identify, ocrReady, unpack } from "./ocr";
+import { WHOLE, identify, ocrReady, unpack } from "./ocr";
 import { decodePhoto } from "./photo";
 
 interface Claude { use(n: "downloads"): Promise<{ save(o: { filename: string; data: Blob }): Promise<unknown> } | null>; use(n: "sample"): Promise<Sample | null> }
 interface Sample { json(p: string, o: { images: Blob[]; modelTier: string }): Promise<unknown>; limits(): Promise<{ images?: boolean }> }
+declare const __BUILD__: string;
 declare global { interface Window { claude?: Claude } }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -234,7 +235,7 @@ async function shoot() {
 }
 
 /** Foto intera a una misura adatta alla lettura del testo piccolo. */
-const forReading = (src: CanvasImageSource, w: number, h: number) => grab(src, w, h, Math.round(1400 * Math.max(1, Math.max(w, h) / Math.min(w, h))));
+const forReading = (src: CanvasImageSource, w: number, h: number) => grab(src, w, h, Math.round(WHOLE * Math.max(1, Math.max(w, h) / Math.min(w, h))));
 
 /* ---------- Foto e video da file ---------- */
 async function photos(files: File[]) {
@@ -513,7 +514,7 @@ async function runBench() {
     const cell = (t: string, p = {}) => el("td", p, t);
     box.replaceChildren(el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Operazione"), el("th", {}, "CPU"), el("th", {}, "GPU"))), el("tbody", {}, ...res.rows.map((r) => el("tr", {}, cell(OP[r.op] ?? r.op), cell(msec(r.cpu), { className: r.used === "cpu" ? "best" : "" }), cell(msec(r.gpu), { className: r.used === "gpu" ? "best" : "" }))))),
       el("p", { className: "small soft", style: "margin:8px 0" }, `In grassetto quello che l'app usa. Carta di prova ${res.ok ? "riconosciuta" : "non riconosciuta"}. Lettori di testo in parallelo: ${res.readers}.`),
-      el("button", { onclick: () => guard(async () => { await navigator.clipboard.writeText([navigator.userAgent, `GPU: ${engine.gpu?.label ?? "assente"}${engine.off ? " (disattivata)" : ""}`, `Lettori: ${res.readers}`, ...res.rows.map((r) => `${OP[r.op]}: CPU ${msec(r.cpu)}, GPU ${msec(r.gpu)}, usa ${r.used.toUpperCase()}`)].join("\n")); toast("Risultati copiati"); }) }, "Copia risultati"));
+      el("button", { onclick: () => guard(async () => { await navigator.clipboard.writeText([`Versione ${__BUILD__}`, navigator.userAgent, `GPU: ${engine.gpu?.label ?? "assente"}${engine.off ? " (disattivata)" : ""}`, `Lettori: ${res.readers}`, ...res.rows.map((r) => `${OP[r.op]}: CPU ${msec(r.cpu)}, GPU ${msec(r.gpu)}, usa ${r.used.toUpperCase()}`)].join("\n")); toast("Risultati copiati"); }) }, "Copia risultati"));
   } finally { b.disabled = false; b.textContent = "Ripeti il benchmark"; busy = false; void pump(); }
 }
 
@@ -533,6 +534,7 @@ async function boot() {
   void navigator.storage?.persist?.().catch(() => false);
   await useStore(mem.get(LAST));
   if (bus) bus.onmessage = (e) => { if (e.data === store.name) void reload(); };
+  $("ver").textContent = `Versione dell'app: ${__BUILD__}`;
   const it = cat.sets.filter((s) => !s.english);
   $("catinfo").textContent = `${cat.cards.length.toLocaleString("it")} carte in ${cat.sets.length} espansioni, aggiornato al ${cat.date.split("-").reverse().join("/")}. ${it.length} espansioni hanno i nomi in italiano; per le altre, soprattutto dal 1999 al 2011, il nome è in inglese.`;
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) b.onclick = () => tab(b.dataset.tab!);

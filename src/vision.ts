@@ -301,14 +301,33 @@ export function strip(img: Img, x0: number, y0: number, x1: number, y1: number, 
   return { data: out, width: w, height: h };
 }
 
-/** Contrasto uniformato su tutta la foto: il testo resta leggibile anche fra ombre e riflessi. */
+/**
+ * Contrasto uniformato su tutta la foto: il testo resta leggibile anche fra ombre e riflessi.
+ * La grana si attenua prima con una media 3x3, e il limite FLAT_FLOOR evita di amplificare stoffa e rumore.
+ */
+export const FLAT_FLOOR = 16;
 export const flatRadius = (i: Img): number => Math.max(8, Math.round(Math.min(i.width, i.height) / 48));
 export function flatten(img: Img): Img {
-  const { width: w, height: h } = img, g = gray(img), r = flatRadius(img);
+  const { width: w, height: h } = img, g = boxBlur(gray(img), w, h, 1), r = flatRadius(img);
   const mean = boxBlur(g, w, h, r), diff = new Float32Array(g.length), out = new Uint8ClampedArray(w * h * 4);
   for (let i = 0; i < g.length; i++) diff[i] = Math.abs(g[i]! - mean[i]!);
   const dev = boxBlur(diff, w, h, r);
-  for (let i = 0; i < g.length; i++) { out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = 150 + ((g[i]! - mean[i]!) / Math.max(8, dev[i]!)) * 45; out[i * 4 + 3] = 255; }
+  for (let i = 0; i < g.length; i++) { out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = 150 + ((g[i]! - mean[i]!) / Math.max(FLAT_FLOOR, dev[i]!)) * 45; out[i * 4 + 3] = 255; }
+  return { data: out, width: w, height: h };
+}
+
+/** Riduce un'immagine alla larghezza data (bilineare: pensata per riduzioni sotto il 2x). */
+export function resize(img: Img, w: number): Img {
+  const { width: W, height: H, data: d } = img;
+  if (w >= W) return img;
+  const h = Math.round((H * w) / W), out = new Uint8ClampedArray(w * h * 4), kx = W / w, ky = H / h;
+  for (let y = 0, o = 0; y < h; y++) {
+    const v = Math.min(H - 1.001, Math.max(0, (y + 0.5) * ky - 0.5)), iy = v | 0, fy = v - iy;
+    for (let x = 0; x < w; x++, o += 4) {
+      const u = Math.min(W - 1.001, Math.max(0, (x + 0.5) * kx - 0.5)), ix = u | 0, fx = u - ix, i = (iy * W + ix) * 4, r = i + W * 4;
+      for (let c = 0; c < 4; c++) out[o + c] = (d[i + c]! * (1 - fx) + d[i + 4 + c]! * fx) * (1 - fy) + (d[r + c]! * (1 - fx) + d[r + 4 + c]! * fx) * fy;
+    }
+  }
   return { data: out, width: w, height: h };
 }
 

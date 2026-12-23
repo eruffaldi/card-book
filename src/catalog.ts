@@ -79,7 +79,8 @@ export class Catalog {
   identify(r: Reading, limit = 6): Match[] {
     const nums = parseNumbers(r.bottom), name = plain(r.name), body = plain(r.body ?? ""), words = new Set(r.bottom.toUpperCase().split(/[^A-Z0-9]+/).flatMap((w) => [w, w.replace(/(IT|I?N|T)$/, "")])); // "CRI IT" può uscire attaccato: CRIIT, CRIN
     const hp = [...r.name.matchAll(/(\d{2,3})/g)].map((m) => +m[1]!);
-    const sim = this.names.map((n) => (name && n ? partial(n, name) : 0));
+    const noisy = name.length > 160; // foto intera: i nomi di 3-4 lettere si trovano per caso
+    const sim = this.names.map((n) => (name && n ? partial(n, name) * (noisy && n.length < 5 ? 0.75 : 1) : 0));
     const pool = new Set<Card>();
     for (const n of nums) for (const c of this.byNum.get(n.num) ?? []) pool.add(c);
     for (let i = 0; i < sim.length; i++) if (sim[i]! >= 0.7) for (const c of this.byName.get(i) ?? []) pool.add(c);

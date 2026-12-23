@@ -1,5 +1,5 @@
 /** Le tre operazioni più pesanti sulle immagini, in WebGPU. Stessi risultati della versione CPU, a meno di arrotondamenti. */
-import { homography, type Img, type Quad } from "./vision";
+import { FLAT_FLOOR, homography, type Img, type Quad } from "./vision";
 
 const PARAMS = "struct P { w: u32, h: u32, r: u32, sw: u32, sh: u32, a: u32, b: u32, c: u32, m0: vec4f, m1: vec4f, m2: vec4f }\n@group(0) @binding(0) var<uniform> p: P;\n";
 const buf = (i: number, n: string, t: string, rw = false) => `@group(0) @binding(${i}) var<storage, ${rw ? "read_write" : "read"}> ${n}: array<${t}>;\n`;
@@ -17,11 +17,15 @@ const blur = (line: string, len: string, at: string) => `${PARAMS}${buf(1, "s", 
  }
 }`;
 const SHADERS = {
-  gray: `${PARAMS}${buf(1, "s", "u32")}${buf(2, "d", "f32", true)}${PIX} let c = s[i]; d[i] = f32(((c & 255u) * 77u + ((c >> 8u) & 255u) * 150u + ((c >> 16u) & 255u) * 29u) >> 8u);\n}`,
+gray: `${PARAMS}${buf(1, "s", "u32")}${buf(2, "d", "f32", true)}${PIX} var t = 0u;
+ for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+  let c = s[u32(clamp(i32(id.y) + y, 0, i32(p.h) - 1)) * p.w + u32(clamp(i32(id.x) + x, 0, i32(p.w) - 1))];
+  t += ((c & 255u) * 77u + ((c >> 8u) & 255u) * 150u + ((c >> 16u) & 255u) * 29u) >> 8u; } }
+ d[i] = f32(t) / 9.0;\n}`,
   rows: blur("p.h", "p.w", "l * p.w + q"),
   cols: blur("p.w", "p.h", "q * p.w + l"),
   dev: `${PARAMS}${buf(1, "g", "f32")}${buf(2, "m", "f32")}${buf(3, "d", "f32", true)}${PIX} d[i] = abs(g[i] - m[i]);\n}`,
-  pack: `${PARAMS}${buf(1, "g", "f32")}${buf(2, "m", "f32")}${buf(3, "v", "f32")}${buf(4, "d", "u32", true)}${PIX} let c = u32(clamp(round(150.0 + (g[i] - m[i]) / max(8.0, v[i]) * 45.0), 0.0, 255.0)); d[i] = c | (c << 8u) | (c << 16u) | 0xff000000u;\n}`,
+  pack: `${PARAMS}${buf(1, "g", "f32")}${buf(2, "m", "f32")}${buf(3, "v", "f32")}${buf(4, "d", "u32", true)}${PIX} let c = u32(clamp(round(150.0 + (g[i] - m[i]) / max(${FLAT_FLOOR}.0, v[i]) * 45.0), 0.0, 255.0)); d[i] = c | (c << 8u) | (c << 16u) | 0xff000000u;\n}`,
   soft: `${PARAMS}${buf(1, "s", "u32")}${buf(2, "d", "vec4f", true)}${PIX} var t = vec3f(0.0);
  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
   let c = s[u32(clamp(i32(id.y) + y, 0, i32(p.h) - 1)) * p.w + u32(clamp(i32(id.x) + x, 0, i32(p.w) - 1))];

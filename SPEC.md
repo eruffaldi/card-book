@@ -53,6 +53,7 @@ UR-004 è verificato a mano nel browser.
 | Progetto gratuito sospeso per inattività (SR-050) | l'app continua in locale e invia tutto alla riattivazione |
 | Foto HEIC, anche con estensione .jpg, che il browser non apre (SR-010) | formato letto dal contenuto; decodificatore libheif incluso, estratto solo quando serve |
 | Driver GPU difettosi o dispositivo perso (SR-011) | confronto con la CPU prima dell'uso, ritorno automatico alla CPU, interruttore nell'app |
+| Lettura della foto intera sensibile a scala e grana (SR-020) | parametri scelti su 12 varianti della stessa foto reale (non inclusa nel repository), due scale di lettura |
 | Pagina bloccata all'avvio (SR-040) | blocchi in `text/plain`, estratti dopo il caricamento; l'OCR gira in un worker |
 | Catalogo superato da nuove uscite (SR-020) | `make catalog` lo rigenera |
 | Aggiornamento di Tesseract.js che annulla la correzione al worker | la build si ferma se il punto da correggere non è unico |

@@ -1,7 +1,7 @@
 /** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
 import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
-import { strip, rotate180 } from "./vision";
+import { resize, strip, rotate180 } from "./vision";
 import { engine } from "./engine";
 import type { Catalog, Match, Reading } from "./catalog";
 
@@ -59,14 +59,23 @@ async function attempt(card: Img, cat: Catalog): Promise<{ reading: Reading; mat
   }
   return { reading, matches };
 }
+/** Lato corto della foto per la lettura intera: due scale, perché una scritta che sfugge a una esce spesso nell'altra. */
+export const WHOLE = 1280;
+const WHOLE_2 = 1000;
 /** Legge tutta la foto, senza sapere dov'è la carta: serve quando il bordo è tagliato, in ombra o confuso col fondo. */
 async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
-  const flat = await engine.flatten(photo), { width: w, height: h } = flat;
-  // Con due lettori, metà foto ciascuno; le metà si sovrappongono per non tagliare una riga.
-  const part = (a: number, b: number): Img => { const y = Math.round(a * h), z = Math.round(b * h); return { data: flat.data.subarray(y * w * 4, z * w * 4), width: w, height: z - y }; };
-  const text = (await ocrReady()).length > 1 && h > 800 ? (await Promise.all([read(part(0, 0.52), "11"), read(part(0.48, 1), "11", 1)])).join(" ") : await read(flat, "11");
-  const reading = { name: text, bottom: text, body: text };
-  return { reading, matches: cat.identify(reading), flipped: false };
+  const { width: w, height: h } = photo, k = Math.min(w, h);
+  const at = async (side: number, reader: number) => read(await engine.flatten(side < k ? resize(photo, Math.round((w * side) / k)) : photo), "11", reader);
+  const judge = (text: string): Identified => { const reading = { name: text, bottom: text, body: text }; return { reading, matches: cat.identify(reading), flipped: false }; };
+  const second = k > WHOLE_2 ? WHOLE_2 : Math.round(k * 0.8), two = (await ocrReady()).length > 1;
+  let a: string, b: string;
+  if (two) { [a, b] = await Promise.all([at(WHOLE, 0), at(second, 1)]); } else { a = await at(WHOLE, 0); b = ""; }
+  const first = judge(a);
+  if (first.matches[0]?.sure) return first;
+  if (!two) b = await at(second, 0);
+  const other = judge(b);
+  if (other.matches[0]?.sure) return other;
+  return [judge(`${a} ${b}`), first, other].sort((x, y) => Number(y.matches[0]?.sure ?? false) - Number(x.matches[0]?.sure ?? false) || (y.matches[0]?.score ?? 0) - (x.matches[0]?.score ?? 0))[0]!;
 }
 /** `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato. */
 export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true): Promise<Identified> {

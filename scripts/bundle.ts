@@ -4,7 +4,9 @@ import { gzipSync } from "node:zlib";
 import { readConfig } from "../src/cloud";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const at = (p: string) => new URL(`../${p}`, import.meta.url);
-const r = await build({ entryPoints: ["src/index.ts"], bundle: true, write: false, format: "iife", target: "es2022", charset: "utf8", legalComments: "inline" });
+// Data in ora italiana e, su GitHub, inizio del commit: visibile in Dati.
+const stamp = `${new Date().toLocaleString("it", { timeZone: "Europe/Rome", dateStyle: "short", timeStyle: "short" })}${process.env.GITHUB_SHA ? ` (${process.env.GITHUB_SHA.slice(0, 7)})` : ""}`;
+const r = await build({ entryPoints: ["src/index.ts"], bundle: true, write: false, define: { __BUILD__: JSON.stringify(stamp) }, format: "iife", target: "es2022", charset: "utf8", legalComments: "inline" });
 // Il motore precede il worker nello stesso Blob: definisce TesseractCore ed evita ogni download.
 const core = readFileSync(at("node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js"), "utf8"), worker = readFileSync(at("node_modules/tesseract.js/dist/worker.min.js"), "utf8");
 // Tesseract.js 7.0.0: con una lingua passata in memoria usa i dati al posto del nome. Correzione puntuale e verificata.
