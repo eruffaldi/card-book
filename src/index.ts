@@ -250,7 +250,6 @@ const canStill = !!Still && "takePhoto" in Still.prototype;
 let still: StillCamera | null = null, stillOpts: Record<string, unknown> = {}, stillFails = 0;
 async function openStill(t: MediaStreamTrack) {
   still = null; stillOpts = {}; stillFails = 0;
-  try { await t.applyConstraints({ advanced: [{ focusMode: "continuous" } as MediaTrackConstraintSet] }); } catch { /* fuoco gestito dal telefono */ }
   if (!canStill) return;
   const c = new Still!(t);
   try {
@@ -276,12 +275,77 @@ let stream: MediaStream | null = null, loopT = 0;
 const cam = $<HTMLVideoElement>("cam"), over = $<HTMLCanvasElement>("overlay");
 const track = { quad: null as Quad | null, still: 0, last: null as Uint8Array | null, seen: 0, best: 0, spare: null as { focus: number; keep: () => void } | null };
 
-async function startCam() {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: canStill ? 2560 : 4096 }, height: { ideal: canStill ? 1920 : 3072 } } });
-  } catch (e) {
+/* Obiettivo e fuoco. Sui telefoni con più obiettivi Chrome può aprire il grandangolare, che spesso non ha autofocus. */
+interface CamCaps { focusMode?: string[]; focusDistance?: { min: number; max: number; step: number }; zoom?: { min: number; max: number } }
+const LENS = "raccoglitore-carte-obiettivo";
+let lenses: MediaDeviceInfo[] = [];
+const caps = (t?: MediaStreamTrack): CamCaps => { try { return (t?.getCapabilities?.() ?? {}) as CamCaps; } catch { return {}; } };
+const camTrack = () => stream?.getVideoTracks()[0];
+const openLens = (id?: string) => navigator.mediaDevices.getUserMedia({ audio: false, video: { ...(id ? { deviceId: { exact: id } } : { facingMode: { ideal: "environment" } }), width: { ideal: canStill ? 2560 : 4096 }, height: { ideal: canStill ? 1920 : 3072 } } });
+/** Apre l'obiettivo scelto dall'utente o, la prima volta, quello principale fra i posteriori con autofocus. */
+async function bestLens(id: string): Promise<MediaStream> {
+  let s: MediaStream;
+  try { s = await openLens(id); } catch (e) { if (!id) throw e; mem.set(LENS, ""); id = ""; s = await openLens(); }
+  lenses = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput" && /back|rear|environment|poster/i.test(d.label));
+  if (id || lenses.length < 2) return s;
+  const auto = (x: MediaStream) => !!caps(x.getVideoTracks()[0]).focusMode?.includes("continuous"), now = () => s.getVideoTracks()[0]!.getSettings().deviceId;
+  // Su Android il numero 0 è l'obiettivo principale.
+  const first = [...lenses].sort((a, b) => Number(!/\b0\b/.test(a.label)) - Number(!/\b0\b/.test(b.label))), start = now();
+  if (auto(s) && first[0]!.deviceId === start) return s;
+  for (const d of first) {
+    if (d.deviceId !== now()) { s.getTracks().forEach((t) => t.stop()); try { s = await openLens(d.deviceId); } catch { continue; } }
+    if (auto(s)) return s;
+  }
+  if (s.getVideoTracks()[0]!.readyState === "live" && now() === start) return s;
+  s.getTracks().forEach((t) => t.stop());
+  return openLens(start);
+}
+/** `near`: 0..1 da lontano a vicino, null = automatico. `spot`: punto toccato, 0..1 nel fotogramma. */
+const aim = { near: null as number | null, spot: null as { x: number; y: number } | null, timer: 0 };
+/** Zoom e fuoco insieme: ogni richiesta alla fotocamera sostituisce la precedente, e una alla volta si annullerebbero. */
+async function tuneCam() {
+  const t = camTrack(), c = caps(t), want: Record<string, unknown> = {};
+  if (!t) return;
+  if (c.zoom) want.zoom = Math.min(c.zoom.max, Math.max(c.zoom.min, mode === "code" ? 2 : 1));
+  if (aim.near !== null && c.focusDistance && c.focusMode?.includes("manual")) {
+    const d = nearRange(c.focusDistance);
+    want.focusMode = "manual"; want.focusDistance = 1 / (1 / d.far + aim.near * (1 / d.near - 1 / d.far)); // lineare in diottrie, come la ghiera di un obiettivo
+  } else if (aim.spot && c.focusMode?.includes("single-shot")) { want.focusMode = "single-shot"; want.pointsOfInterest = [aim.spot]; }
+  else if (c.focusMode?.includes("continuous")) want.focusMode = "continuous";
+  if (Object.keys(want).length) await t.applyConstraints({ advanced: [want as MediaTrackConstraintSet] }).catch((e: unknown) => console.warn("regolazione fotocamera", e));
+}
+const nearRange = (r: { min: number; max: number }) => ({ near: Math.max(r.min, 0.04), far: Math.min(Math.max(r.max, 0.05), 0.6) });
+function focusUi() {
+  const c = caps(camTrack()), n = lenses.findIndex((d) => d.deviceId === camTrack()?.getSettings().deviceId);
+  $("focusbar").hidden = !(c.focusDistance && c.focusMode?.includes("manual"));
+  $("focusauto").setAttribute("aria-pressed", String(aim.near === null));
+  $("lens").hidden = lenses.length < 2; $("lens").textContent = `Obiettivo ${n + 1}/${lenses.length}`;
+}
+/** Cosa concede il telefono: serve anche per capire a distanza perché una foto non va a fuoco. */
+function camDetails(): string {
+  const c = caps(camTrack()), cm = (m: number) => `${Math.round(m * 100)} cm`;
+  return `Video ${cam.videoWidth} × ${cam.videoHeight}. ${c.focusMode?.includes("continuous") ? "Autofocus attivo" : c.focusMode ? "Obiettivo senza autofocus continuo" : "Il browser non comanda il fuoco"}${c.focusDistance ? `, da ${cm(c.focusDistance.min)}` : ""}${c.zoom ? `, zoom fino a ${Math.round(c.zoom.max)}×` : ""}. Se non mette a fuoco cambia obiettivo, oppure chiudi e usa l'app Fotocamera.`;
+}
+async function nextLens() {
+  const n = lenses.findIndex((d) => d.deviceId === camTrack()?.getSettings().deviceId), d = lenses[(n + 1) % lenses.length];
+  if (!d) return;
+  mem.set(LENS, d.deviceId); stopCam();
+  await startCam(d.deviceId);
+}
+/** Tocco sull'inquadratura: mette a fuoco lì, poi torna automatico. */
+function tapFocus(e: MouseEvent) {
+  if (!stream || !cam.videoWidth || (e.target as HTMLElement).closest("#live")) return;
+  const b = cam.getBoundingClientRect(), k = Math.max(b.width / cam.videoWidth, b.height / cam.videoHeight), x = 0.5 + (e.clientX - b.left - b.width / 2) / (cam.videoWidth * k), y = 0.5 + (e.clientY - b.top - b.height / 2) / (cam.videoHeight * k);
+  if (!caps(camTrack()).focusMode?.includes("single-shot")) return;
+  const r = $("focusring");
+  r.style.left = `${e.clientX - b.left}px`; r.style.top = `${e.clientY - b.top}px`; r.hidden = false;
+  aim.near = null; aim.spot = { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) }; focusUi(); void tuneCam();
+  clearTimeout(aim.timer); aim.timer = window.setTimeout(() => { r.hidden = true; aim.spot = null; void tuneCam(); }, 4000);
+}
+async function startCam(lens = "") {
+  try { stream = await bestLens(lens || mem.get(LENS)); } catch (e) {
     const n = e instanceof Error ? e.name : "";
-    toast(n === "NotFoundError" ? "Nessuna fotocamera trovata: usa Foto o Video" : "Fotocamera non disponibile qui: usa Foto o Video");
+    toast(n === "NotFoundError" ? "Nessuna fotocamera trovata: usa Foto o Video" : "Fotocamera non disponibile qui: usa l'app Fotocamera o Foto");
     return;
   }
   cam.srcObject = stream;
@@ -291,8 +355,11 @@ async function startCam() {
   const mine = stream;
   await openStill(stream.getVideoTracks()[0]!);
   if (stream !== mine) return;
-  zoomFor();
-  camInfo(`Video ${cam.videoWidth} × ${cam.videoHeight}. ${still ? "Lo scatto usa la piena risoluzione del sensore." : "Questo browser non permette lo scatto a piena risoluzione: per il codice piccolo rende meglio Foto."}`);
+  aim.near = null; aim.spot = null;
+  await tuneCam();
+  if (stream !== mine) return;
+  focusUi();
+  camInfo(camDetails());
   Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
   void ocrReady().catch(console.error);
   void eye.start();
@@ -304,7 +371,8 @@ function stopCam() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; still = null; cam.srcObject = null;
   camInfo("");
-  cam.hidden = over.hidden = $("live").hidden = $("hint").hidden = $("outcome").hidden = true;
+  cam.hidden = over.hidden = $("live").hidden = $("hint").hidden = $("outcome").hidden = $("focusring").hidden = true;
+  clearTimeout(aim.timer);
   $("idle").hidden = false;
 }
 const hint = (t: string) => { if ($("hint").textContent !== t) $("hint").textContent = t; };
@@ -392,12 +460,7 @@ function setMode(m: Mode) {
   $("how").textContent = m === "code" ? "Inquadra solo l'angolo in basso a sinistra, con sigla e numero, per esempio POR IT 053/088." : "Appoggia la carta su un fondo di colore diverso, con il numero in basso ben leggibile.";
   $("tip").textContent = m === "code" ? "Basta il codice: il resto della carta può restare fuori. Sulle carte vecchie, dove il numero è a destra, inquadra quello." : "In una foto possono stare più carte: lascia un dito di spazio fra l'una e l'altra. Nel video mostrale una alla volta, ferme per un secondo.";
   Object.assign(code, { frames: [], last: "", seen: 0 }); Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
-  zoomFor();
-}
-/** Il doppio dello zoom permette di stare a una distanza in cui il telefono mette a fuoco. */
-function zoomFor() {
-  const t = stream?.getVideoTracks()[0], z = (t?.getCapabilities?.() as { zoom?: { min: number; max: number } } | undefined)?.zoom;
-  if (t && z) void t.applyConstraints({ advanced: [{ zoom: mode === "code" ? Math.min(z.max, Math.max(z.min, 2)) : Math.max(z.min, 1) } as MediaTrackConstraintSet] }).catch(() => undefined);
+  void tuneCam();
 }
 /** Un errore in un fotogramma non deve fermare la fotocamera. */
 async function loop() {
@@ -788,11 +851,14 @@ async function boot() {
   $("catinfo").textContent = `${cat.cards.length.toLocaleString("it")} carte in ${cat.sets.length} espansioni, aggiornato al ${cat.date.split("-").reverse().join("/")}. ${it.length} espansioni hanno i nomi in italiano; per le altre, soprattutto dal 1999 al 2011, il nome è in inglese.`;
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) b.onclick = () => tab(b.dataset.tab!);
   for (const b of document.querySelectorAll<HTMLElement>("[data-close]")) b.onclick = () => b.closest("dialog")!.close();
-  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("shoot").onclick = () => void guard(() => shoot());
+  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("lens").onclick = () => void guard(nextLens); $("stage").addEventListener("click", tapFocus);
+  $("focusauto").onclick = () => { aim.near = null; focusUi(); void tuneCam(); };
+  $("focusdist").oninput = () => { aim.near = +$<HTMLInputElement>("focusdist").value / 100; aim.spot = null; focusUi(); void tuneCam(); };
+  $("shoot").onclick = () => void guard(() => shoot());
   for (const b of document.querySelectorAll<HTMLElement>("[data-mode]")) b.onclick = () => setMode(b.dataset.mode as Mode);
   setMode("card");
   $("manual").onclick = () => openFinder(openDetail);
-  files("photo", photos); files("video", (f) => videoFile(f[0]!)); files("imp", (f) => restore(f[0]!));
+  files("photo", photos); files("native", photos); files("video", (f) => videoFile(f[0]!)); files("imp", (f) => restore(f[0]!));
   $("addall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && x.pick)) { await confirm(i); draw(i); } status(); });
   $("askall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && !x.sure)) if (items.includes(i)) await ask(i); });
   $("dropall").onclick = () => { if (videoNote) videoStop = true; else discard(items.filter(waiting)); };

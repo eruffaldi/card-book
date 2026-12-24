@@ -134,6 +134,9 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-153 | SR-014 | A first automatic shot with focus below 0.60 shall be retried once. The sharper of the two shall then be kept. | D |
 | SSR-154 | SR-014 | The same card shall be captured again only after it has been out of view for at least 1.5 s. | D |
 | SSR-155 | SR-014 | The flash and vibration shall occur only when a card enters the queue, and the reading outcome shall be shown over the camera view. | D |
+| SSR-159 | SR-013 | On a device with several rear cameras, the camera module shall open the main one with continuous autofocus where the browser reports it, let the user change it, and remember the choice. | D |
+| SSR-160 | SR-013, SR-014 | Where the browser allows it, the user shall be able to focus by touching the image and to set the focus distance. Zoom and focus shall be requested together, so that neither cancels the other. | D |
+| SSR-161 | SR-013 | The scan view shall offer the phone's own camera application, and process its photo in the selected mode. | D |
 | SSR-158 | SR-014, SR-027 | In code mode the camera shall read the framed area continuously, and add a card only when at least two frames contribute to the result. The same card shall count again only after it has been out of view for at least 1.5 s. | D |
 | SSR-156 | SR-016 | The video module shall group consecutive frames of the same card and queue the sharpest frame of each group. | D |
 | SSR-157 | SR-016 | The photo loader shall decode HEIC with the bundled decoder when the browser cannot open the file. | D |
@@ -274,4 +277,5 @@ Sections 3 and 4 hold the links: each requirement names its parents, and a T in 
 | RISK-19 | SR-026 | The card image is missing from the index (about 1,200 cards) and a similar card is proposed. | Name agreement or very high similarity (SSR-229), confirmation always required (SSR-228). | With the whole name removed from the index, about 1.2% of cards still gave a proposal, mostly the same card under another spelling. |
 | RISK-20 | SR-026 | The 27 MB download fails or the device lacks memory. | Text recognition continues unchanged, retry and switch (SSR-607). | Harder photos are recognised less often. |
 | RISK-21 | SR-027 | A digit is misread in the same way in every reading, and no name or artwork can contradict it. | Different crops and contrast, agreement between readings and frames (SSR-234, SSR-158). The user can correct it (SSR-502). | No wrong card in 91 degraded test images of 7 cards. |
+| RISK-22 | SR-013 | The browser opens a lens without autofocus or does not give control of the focus. | Lens selection, focus controls, phone camera application (SSR-159 to SSR-161). | Continuous scanning may stay blurred at close range on some phones. |
 | RISK-18 | SR-020 | The visual index depends on third-party images and their terms. | Images are fetched once at a limited rate, cached privately and never published (SSR-606). | The terms can change. |

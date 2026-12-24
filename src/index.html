@@ -64,8 +64,10 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 #stage{position:relative;background:#1d1a16;color:#f6f2ea;border-radius:16px;overflow:hidden;aspect-ratio:4/5;max-height:max(300px,min(72vh,calc(100dvh - 250px)));width:100%;display:grid;place-items:center}
 #stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #idle{position:relative;text-align:center;padding:24px;display:grid;gap:14px;justify-items:center;max-width:380px}
-#idle svg{width:min(180px,40%);height:auto}
-#live{position:absolute;inset:auto 0 0;display:flex;gap:10px;justify-content:center;padding:14px;z-index:2;background:linear-gradient(#0000,#000a)}
+#idle .btn{background:#f6f2ea;color:#1d1a16}#idle svg{width:min(180px,40%);height:auto}
+#live{position:absolute;inset:auto 0 0;display:grid;gap:10px;justify-items:center;padding:14px 10px;z-index:2;background:linear-gradient(#0000,#000a)}
+#live[hidden],#focusbar[hidden]{display:none}#live .row{justify-content:center;flex-wrap:nowrap;gap:8px}#focusbar{display:flex;gap:10px;align-items:center;width:min(100%,340px)}#focusbar input{flex:1;min-width:0;accent-color:#ffd21f;min-height:44px}#live #focusauto[aria-pressed=true]{background:#ffd21f}
+#focusring{position:absolute;width:64px;height:64px;margin:-32px;border:2px solid #ffd21f;border-radius:50%;pointer-events:none;z-index:2}
 #live button{background:#f6f2ea;color:#1d1a16}#live .main{background:#d42a12;color:#fff}
 #outcome{position:absolute;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;top:44px;left:50%;transform:translateX(-50%);max-width:92%;z-index:2;background:#1d1a16;color:#ffd21f;border-radius:99px;padding:6px 16px;font-weight:500}#outcome.ok{background:#14703c;color:#fff}
 #hint{position:absolute;top:12px;left:12px;right:12px;text-align:center;z-index:2;text-shadow:0 1px 4px #000,0 0 2px #000;font-weight:500}
@@ -97,10 +99,11 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 <svg viewBox="0 0 180 200" aria-hidden="true"><g fill="none" stroke="#ffd21f" stroke-width="7" stroke-linecap="round"><path d="M10 40V14h26M144 14h26v26M170 160v26h-26M36 186H10v-26"/></g><g transform="rotate(-7 90 100)"><rect x="43" y="34" width="94" height="131" rx="7" fill="#ffd21f"/><rect x="51" y="54" width="78" height="52" fill="#4fa3d8"/><path d="M51 96l22-22 16 14 14-20 26 28v10H51z" fill="#2f7d4a"/><circle cx="113" cy="66" r="6" fill="#fff"/><path d="M52 45h44M53 120h72M53 131h58M53 156h26" stroke="#1d1a16" stroke-width="5"/></g></svg>
 <p id="how"></p>
 <button class="main" id="start">Apri la fotocamera</button>
+<label class="btn" tabindex="0">Usa l'app Fotocamera<input type="file" id="native" accept="image/*" capture="environment" hidden></label>
 </div>
 <p id="hint" role="status" hidden></p><p id="outcome" role="status" hidden></p>
-<div id="live" hidden><button id="stop">Chiudi</button><button id="shoot" class="main">Scatta</button></div>
-<div id="flash"></div>
+<div id="live" hidden><div id="focusbar" hidden><button id="focusauto" aria-pressed="true">Auto</button><input type="range" id="focusdist" min="0" max="100" value="60" aria-label="Distanza di fuoco, da lontano a vicino"></div><div class="row"><button id="stop">Chiudi</button><button id="lens" hidden></button><button id="shoot" class="main">Scatta</button></div></div>
+<div id="focusring" hidden></div><div id="flash"></div>
 </div>
 <p id="caminfo" class="small soft" style="margin-top:10px" hidden></p>
 <div class="row inputs">
