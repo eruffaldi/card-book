@@ -127,19 +127,28 @@ export class Catalog {
       if (likely || clear) out.push({ card: c, score, sure: full && ((s >= 0.7 && len > 2) || code), level: likely ? "likely" : "name", why, hp: ps, att });
     }
     out.sort((a, b) => b.score - a.score || b.card.set.date.localeCompare(a.card.set.date));
+    // "Charizard" 6/165 e "Charizard-ex" 6/165 esistono entrambe: se il suffisso può essersi perso, servono PS o sigla.
+    const top = out[0];
+    if (top?.sure && !top.hp && !top.why.includes("sigla")) {
+      const mine = this.names[top.card.nameId]!, k = normNum(top.card.num);
+      if ((this.byNum.get(k) ?? []).some((c) => c !== top.card && c.set.official === top.card.set.official && this.names[c.nameId]!.length > mine.length && this.names[c.nameId]!.includes(mine))) top.sure = false;
+    }
     if (out[0]?.sure && out[1] && out[0].score - out[1].score < 0.06) out[0].sure = false;
     for (const m of out.slice(1)) m.sure = false;
     let keep = out.filter((m) => m.level === "likely");
     if (keep.length) keep = keep.filter((m) => m.score > keep[0]!.score - 0.2);
     else if (out[0]) {
       // Solo il nome: le stampe di quel nome, ristrette con PS e attacchi quando si leggono.
-      const top = out[0].card.nameId;
-      keep = out.filter((m) => m.card.nameId === top);
+      const nameId = out[0].card.nameId;
+      keep = out.filter((m) => m.card.nameId === nameId);
       for (const test of [(m: { hp: boolean }) => m.hp, (m: { att: number }) => m.att > 0.5] as ((m: { hp: boolean; att: number }) => boolean)[]) if (keep.some(test)) keep = keep.filter(test);
       if (keep.length === 1 && keep[0]!.hp && keep[0]!.att > 0.5) keep[0]!.level = "likely";
     }
     return keep.slice(0, limit).map(({ card, score, sure, level, why }) => ({ card, score, sure, level, why }));
   }
+
+  /** Quanto il testo assomiglia al miglior nome del catalogo (da 5 lettere in su: i più corti escono per caso). */
+  nameFit(text: string): number { const t = plain(text); let best = 0; if (t.length > 3) for (const n of this.names) if (n.length > 4) { const v = partial(n, t); if (v > best) best = v; } return best; }
 
   /** Sigla di un'espansione conosciuta, se il testo ne contiene una. */
   knownCode(text: string): string { for (const w of text.toUpperCase().split(/[^A-Z0-9]+/)) for (const x of [w, w.replace(/(IT|I?N|T|I)$/, "")]) if (x.length > 2 && this.sets.some((s) => s.code === x)) return x; return ""; }

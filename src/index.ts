@@ -351,19 +351,23 @@ async function shoot(auto = false): Promise<boolean> {
   if (still && stillFails < 2) hint("Scatto, tienila ferma");
   const look = async (src: CanvasImageSource, w: number, h: number, side: number) => { const small = grab(src, w, h, side), q = await biggest(small); return { q, width: small.width }; };
   const t0 = performance.now(), a = await look(frame, w, h, 420), t1 = performance.now(), photo = await takeStill(), shot = photo ? performance.now() - t1 : 0;
-  let src: CanvasImageSource = frame, sw = w, sh = h, at = a;
+  let src: CanvasImageSource = frame, sw = w, sh = h, at = a, ready: Img | null = null;
   if (photo) {
     const b = await look(photo.source, photo.width, photo.height, 900);
     let good = !!b.q || !a.q;
     // Se lo scatto è uscito mosso o fuori fuoco, meglio il fotogramma che era già nitido.
-    if (a.q && b.q) {
-      const [fp, ff] = [sharp((await cut(photo.source, photo.width, photo.height, [b.q], b.width))[0]!), sharp((await cut(frame, w, h, [a.q], a.width))[0]!)];
-      good = fp >= BLURRY || fp >= ff;
+    if (b.q) {
+      ready = (await cut(photo.source, photo.width, photo.height, [b.q], b.width))[0]!;
+      const fp = sharp(ready);
+      if (a.q && fp < BLURRY) {
+        const alt = (await cut(frame, w, h, [a.q], a.width))[0]!;
+        if (sharp(alt) > fp) { good = false; ready = alt; }
+      }
     }
     if (good) { src = photo.source; sw = photo.width; sh = photo.height; at = b; }
     camInfo(`Foto ${photo.width} × ${photo.height}${good ? "" : ", sfocata: uso il video"}. Video ${w} × ${h}.`);
   }
-  const card = at.q ? (await cut(src, sw, sh, [at.q], at.width))[0]! : (await cut(src, sw, sh, [guide(sw, sh)], sw))[0]!;
+  const card = ready && at.q ? ready : at.q ? (await cut(src, sw, sh, [at.q], at.width))[0]! : (await cut(src, sw, sh, [guide(sw, sh)], sw))[0]!;
   const f0 = sharp(card), whole = forReading(src, sw, sh);
   const meta: Meta = { from: src === frame ? "Fotogramma" : "Scatto", w: sw, h: sh, card: at.q ? (quadWidth(at.q) * sw) / at.width : 0, shot, prep: performance.now() - t0 - shot, focus: f0 };
   photo?.close();

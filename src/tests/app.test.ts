@@ -107,6 +107,20 @@ test("SSR-113 il fuoco cala con la sfocatura, non con la luce, e vede il mosso",
   const sharp = focus(make(0, 0, 1)), dark = focus(make(0, 0, 0.45)), soft = focus(make(4, 4, 1)), moved = focus(make(4, 0, 1));
   assert.ok(sharp > 0.9 && Math.abs(sharp - dark) < 0.05, `${sharp} ${dark}`); assert.ok(soft < 0.45, String(soft)); assert.ok(moved < 0.45, String(moved));
 });
+test("SSR-220 il titolo dritto è un nome del catalogo, quello capovolto no", () => { assert.ok(cat.nameFit("/Braixen AA") >= 0.85); assert.ok(cat.nameFit("Montaone Tempestose .") >= 0.85); assert.ok(cat.nameFit("uax!ejg ©9Z0Z VW") < 0.85); assert.equal(cat.nameFit("il"), 0); });
+test("SSR-221 se il titolo perde il suffisso (-ex, V, GX…) non nasce mai una certezza sbagliata, su tutto il catalogo", () => {
+  const bad: string[] = []; let n = 0;
+  for (const c of cat.cards) {
+    const cut = c.name.replace(/[-\s]?(ex|EX|GX|V|VMAX|VSTAR|V-ASTRO|BREAK|LV\.X)$/, "");
+    if (cut === c.name || !/^\d+$/.test(c.num)) continue;
+    n++;
+    const m = cat.identify({ name: cut, bottom: `${c.num}/${c.set.official}` })[0];
+    if (m?.sure && m.card !== c && m.card.name !== c.name) bad.push(`${c.id} ${c.name} → ${m.card.id} ${m.card.name}`);
+  }
+  assert.ok(n > 500); assert.deepEqual(bad, []);
+  assert.equal(cat.identify({ name: "Charizard", bottom: "006/165" })[0]?.sure, false);
+  assert.ok(cat.identify({ name: "Charizard-ex PS 330", bottom: "006/165" })[0]!.sure);
+});
 test("SSR-301 il database conserva, aggiorna e cancella", async () => { const s = await idb("t1"); await s.put(entry()); await s.put(entry({ qty: 3 })); assert.equal((await s.all())[0]!.qty, 3); await s.remove("x|Normale|NM"); assert.equal((await s.all()).length, 0); await s.replace([entry({ id: "a" }), entry({ id: "b" })]); assert.equal((await (await idb("t1")).all()).length, 2); });
 test("SSR-302 memoria di riserva con la stessa interfaccia", async () => { const s = local(); await s.put(entry()); assert.equal((await s.all()).length, 1); assert.equal(s.durable, false); });
 test("SSR-306 una raccolta della prima versione si apre e risulta da inviare", async () => {
