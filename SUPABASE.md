@@ -1,5 +1,7 @@
 # Attivare account e sincronizzazione
 
+**Per ora l'accesso è nascosto nell'app.** Per mostrarlo: `SHOW_LOGIN = true` in `src/index.ts`.
+
 Serve un indirizzo https dove mettere l'app, per esempio `https://TUONOME.github.io/card-book/`. Un file aperto dal computer e la versione dentro Claude non possono usare l'accesso con Google.
 
 ## 1. Supabase

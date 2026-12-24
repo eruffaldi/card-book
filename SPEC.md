@@ -135,7 +135,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-154 | SR-014 | The same card shall be captured again only after it has been out of view for at least 1.5 s. | D |
 | SSR-155 | SR-014 | The flash and vibration shall occur only when a card enters the queue, and the reading outcome shall be shown over the camera view. | D |
 | SSR-159 | SR-013 | On a device with several rear cameras, the camera module shall open the main one with continuous autofocus where the browser reports it, let the user change it, and remember the choice. | D |
-| SSR-160 | SR-013, SR-014 | Where the browser allows it, the user shall be able to focus by touching the image and to set the focus distance. Zoom and focus shall be requested together, so that neither cancels the other. | D |
+| SSR-160 | SR-013, SR-014 | Where the browser allows it, the user shall be able to focus by touching the image and to set the focus distance. The zoom shall stay at 1×. Zoom and focus shall be requested together, so that neither cancels the other. | D |
 | SSR-161 | SR-013 | The scan view shall offer the phone's own camera application, and process its photo in the selected mode. | D |
 | SSR-158 | SR-014, SR-027 | In code mode the camera shall read the framed area continuously, and add a card only when at least two frames contribute to the result. The same card shall count again only after it has been out of view for at least 1.5 s. | D |
 | SSR-156 | SR-016 | The video module shall group consecutive frames of the same card and queue the sharpest frame of each group. | D |
@@ -230,6 +230,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-504 | SR-032 | The collection view shall filter by expansion, type and rarity, and sort by date added, expansion, name, HP or number of copies. | D |
 | SSR-505 | SR-033 | The expansion view shall show the number of owned cards, show missing cards greyed out, and offer a filter for missing cards only. | D |
 | SSR-506 | SR-015 | The header shall show the version. Each scanned card shall show its source, resolution, card width in pixels, focus, preparation time and reading time. | D |
+| SSR-509 | SR-050 | While sign-in is switched off in the build, the interface shall not offer it, except to a user who is already signed in or whose session has expired. | D |
 | SSR-507 | SR-030 | The data view shall state where the collection is stored and warn when it will be lost on closing. | D |
 
 ### 4.8 Packaging and catalogue data

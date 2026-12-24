@@ -306,7 +306,7 @@ const aim = { near: null as number | null, spot: null as { x: number; y: number 
 async function tuneCam() {
   const t = camTrack(), c = caps(t), want: Record<string, unknown> = {};
   if (!t) return;
-  if (c.zoom) want.zoom = Math.min(c.zoom.max, Math.max(c.zoom.min, mode === "code" ? 2 : 1));
+  if (c.zoom) want.zoom = Math.min(c.zoom.max, Math.max(c.zoom.min, 1)); // resta 1× anche se il telefono parte da un altro valore
   if (aim.near !== null && c.focusDistance && c.focusMode?.includes("manual")) {
     const d = nearRange(c.focusDistance);
     want.focusMode = "manual"; want.focusDistance = 1 / (1 / d.far + aim.near * (1 / d.near - 1 / d.far)); // lineare in diottrie, come la ghiera di un obiettivo
@@ -763,13 +763,16 @@ async function wipe() {
   await cloud!.signOut(); await useStore("");
   toast("Raccolta online eliminata");
 }
+/** Accesso nascosto per ora: per riattivarlo basta true. Chi è già entrato vede comunque il suo account, per poter uscire. */
+const SHOW_LOGIN: boolean = false;
 async function account() {
   const s = store, u = cloud?.user, away = !u && !!mem.get(LAST), box = $("account"), top = $("acct");
   pending = u || away ? await s.pendingCount() : 0;
   if (s !== store) return;
   const state = syncing ? "Sincronizzo…" : syncErr ? `${syncErr}${pending ? `, ${pending === 1 ? "una modifica" : `${pending} modifiche`} da inviare` : ""}` : pending ? "Modifiche da inviare" : lastSync ? `Sincronizzata alle ${lastSync}` : "";
   const login = () => guard(() => cloud!.signIn());
-  top.hidden = !cloud;
+  box.hidden = !SHOW_LOGIN && !u && !away;
+  top.hidden = !cloud || box.hidden;
   top.textContent = u ? (syncErr ? "Da sincronizzare" : syncing || pending || !lastSync ? "Sincronizzo…" : "Sincronizzata") : "Accedi";
   top.onclick = () => (u ? tab("data") : void login());
   box.replaceChildren(el("h2", {}, "Account"), ...(!cloud ? [el("p", {}, cloudOff)]
