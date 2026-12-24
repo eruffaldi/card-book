@@ -67,6 +67,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SR-020 | UR-001, UR-002 | The app shall identify a card on the device, without a network connection, by comparing its printed text with a built-in catalogue. |
 | SR-021 | UR-002 | The app shall add a card without confirmation only when the printed evidence identifies exactly one catalogue card. |
 | SR-022 | UR-002 | The app shall propose only cards supported by agreeing evidence, and shall otherwise report the card as not recognised. |
+| SR-026 | UR-001, UR-002 | When the text is not sufficient, the app shall compare the artwork with an index of card images on the device, and use the result only as supporting evidence. |
 | SR-025 | UR-002 | The user shall be able to confirm, change, undo or manually search the identification of any scanned card. |
 
 ### 3.3 Throughput and diagnostics
@@ -100,7 +101,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 
 | ID | Parent | Requirement |
 |---|---|---|
-| SR-040 | UR-005 | The app shall be delivered as one HTML file containing the code, catalogue, text-reading engine and language data. |
+| SR-040 | UR-005 | The app shall be delivered as one HTML file containing the code, catalogue, text-reading engine and language data. Artwork recognition may use additional files, without which all other functions shall remain available. |
 
 ## 4. Subsystem requirements
 
@@ -171,6 +172,13 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-222 | SR-024 | The reader shall read the title and code upright, and examine the same two areas upside down only if they are not convincing. | D |
 | SSR-223 | SR-024 | The reader shall read the whole photo only when the card edge was not found or the card areas gave no match. | D |
 | SSR-224 | SR-021 | A number without a set total shall be accepted only when at least three of four readings with different crops agree. | D |
+| SSR-226 | SR-026 | The image preparation shall crop the artwork area and resize it with the same anti-aliased filter used to build the index. | T |
+| SSR-227 | SR-026 | The index search shall return the nearest cards in descending order of cosine similarity. | T |
+| SSR-228 | SR-021, SR-026 | Artwork alone shall never give certainty. Certainty shall also require the printed number with either its set total or the name. | T |
+| SSR-229 | SR-022, SR-026 | Artwork shall support a proposal only when the name read agrees with it, or when similarity is at least 0.70 with a lead of at least 0.20 over any other name. | T |
+| SSR-230 | SR-022, SR-026 | Energy cards shall not be proposed from artwork without the collector number. | T |
+| SSR-231 | SR-021, SR-026 | A clear artwork match with a different name shall downgrade a text certainty to a proposal, if the image of the card read is in the index. | T |
+| SSR-232 | SR-024, SR-026 | The artwork shall be compared only when the title and code are not sufficient. A clear match shall skip the slower readings. | D |
 | SSR-225 | SR-023 | Discarding a card shall stop its reading before the next step and leave the reading engine usable. | D |
 
 ### 4.5 Local storage
@@ -221,6 +229,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-602 | SR-040 | Large blocks shall be stored as non-executable text and unpacked after the page has loaded. | I |
 | SSR-603 | SR-040 | The build shall stop if the text-reading worker no longer matches the correction applied to it. | I |
 | SSR-604 | SR-020 | The catalogue extractor shall read the source data without executing it, prefer Italian names, and use English names where Italian ones are missing. | I |
+| SSR-607 | SR-040, SR-026 | The artwork files shall be downloaded at the first scan or on request, never automatically when data saving is on, kept on the device by version, and be possible to switch off. | D |
 | SSR-606 | SR-020 | The visual index builder shall produce one image vector per catalogue card with an available image, report the cards without one, and measure retrieval on simulated photos. It shall not publish the images. | I |
 | SSR-605 | SR-015 | The version number shall increase with every published build. | I |
 
@@ -254,4 +263,6 @@ Sections 3 and 4 hold the links: each requirement names its parents, and a T in 
 | RISK-15 | SR-040 | Large embedded data blocks the page at start-up. | Deferred unpacking (SSR-602) and reading in a worker. | Low. |
 | RISK-16 | SR-020 | New expansions are missing from the catalogue. | `make catalog` rebuilds it (SSR-604). | Cards are not recognised until the catalogue is updated. |
 | RISK-17 | SR-040 | An update of Tesseract.js breaks the correction applied to its worker. | The build stops (SSR-603). | Low. |
+| RISK-19 | SR-026 | The card image is missing from the index (about 1,200 cards) and a similar card is proposed. | Name agreement or very high similarity (SSR-229), confirmation always required (SSR-228). | With the whole name removed from the index, about 1.2% of cards still gave a proposal, mostly the same card under another spelling. |
+| RISK-20 | SR-026 | The 27 MB download fails or the device lacks memory. | Text recognition continues unchanged, retry and switch (SSR-607). | Harder photos are recognised less often. |
 | RISK-18 | SR-020 | The visual index depends on third-party images and their terms. | Images are fetched once at a limited rate, cached privately and never published (SSR-606). | The terms can change. |

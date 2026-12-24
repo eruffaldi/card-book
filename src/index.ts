@@ -4,6 +4,7 @@ import { Cloud, readConfig, syncStore } from "./cloud";
 import { cardSize, dHash, focus, hamming, quadWidth, resize, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
 import { engine } from "./engine";
 import { benchmark, scene } from "./bench";
+import { Visual } from "./visual";
 import { Discarded, WHOLE, identify, ocrReady, unpack, type Job } from "./ocr";
 import { decodePhoto, type Photo } from "./photo";
 
@@ -24,6 +25,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<Omit<H
 const VARIANTS = ["Normale", "Holo", "Reverse holo", "1ª edizione", "Promo"], CONDS: [string, string][] = [["MT", "Mint"], ["NM", "Quasi perfetta"], ["EX", "Eccellente"], ["GD", "Buona"], ["PL", "Giocata"], ["PO", "Rovinata"]];
 const TINT: Record<string, string> = { Erba: "#8fcf7a", Fuoco: "#f59a62", Acqua: "#7cc0ec", Lampo: "#f8e06a", Psico: "#c99be0", Lotta: "#d99a6c", Oscurità: "#8d93a1", Metallo: "#c3cbd0", Drago: "#d8bf62", Folletto: "#f2a8cd", Incolore: "#ddd8cc" };
 
+let eye: Visual;
 let cat: Catalog, store: LocalStore, sample: Sample | null = null;
 const coll = new Map<string, Entry>();
 
@@ -84,15 +86,16 @@ const jpeg = (img: Img, w: number, q: number) => { const s = toCanvas(img), c = 
 /* ---------- Coda di riconoscimento ---------- */
 /** Dati di debug: da dove viene la foto, quanto è grande la carta al suo interno, quanto è costata. */
 interface Meta { from: string; w: number; h: number; card: number; shot?: number; prep: number; focus: number }
-interface Item { id: number; meta: Meta | null; took: number; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void>; job: Job; abort?: AbortController }
+interface Item { id: number; meta: Meta | null; took: number; seen: string; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void>; job: Job; abort?: AbortController }
 let items: Item[] = [], seq = 0, busy = false, videoNote = "", videoStop = false;
 const direct = () => $<HTMLInputElement>("direct").checked;
 
 /** `photo` è la foto intera, solo quando contiene una carta sola. */
 function enqueue(img: Img, photo: Img | null = null, found = true, meta: Meta | null = null) {
-  const it: Item = { id: ++seq, meta, took: 0, img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }), job: { off: false } };
+  const it: Item = { id: ++seq, meta, took: 0, seen: "", img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }), job: { off: false } };
   items.unshift(it);
   $("queue").prepend(it.node);
+  void eye.start();
   draw(it);
   status(); void pump();
 }
@@ -105,7 +108,8 @@ async function pump() {
     const t0 = performance.now();
     draw(it); status();
     try {
-      const r = await identify(it.img!, cat, it.photo, it.found, job);
+      const r = await identify(it.img!, cat, it.photo, it.found, job, eye);
+      if (r.seen?.[0]) it.seen = `disegno ${r.seen[0].card.name} ${Math.round(r.seen[0].sim * 100)}% in ${secs(r.seenMs ?? 0)}`;
       if (job.off) continue; // scartata mentre si leggeva
       it.took = performance.now() - t0;
       if (r.flipped) { it.img = rotate180(it.img!); it.thumb = jpeg(it.img, 300, 0.8); }
@@ -166,7 +170,7 @@ const select = (opts: [string, string][], v: string, name: string, on: (v: strin
 const secs = (v: number) => (v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1).replace(".", ",")} s`);
 function debugLine(it: Item): string {
   const m = it.meta!;
-  return [`${m.from} ${m.w} × ${m.h}`, it.found ? `carta larga ${Math.round(m.card)} px` : "bordo non trovato", m.shot ? `scatto ${secs(m.shot)}` : "", `fuoco ${Math.round(m.focus * 100)}%`, `preparazione ${secs(m.prep)}`, it.took ? `lettura ${secs(it.took)}` : ""].filter(Boolean).join(", ");
+  return [`${m.from} ${m.w} × ${m.h}`, it.found ? `carta larga ${Math.round(m.card)} px` : "bordo non trovato", m.shot ? `scatto ${secs(m.shot)}` : "", `fuoco ${Math.round(m.focus * 100)}%`, `preparazione ${secs(m.prep)}`, it.took ? `lettura ${secs(it.took)}` : "", it.seen].filter(Boolean).join(", ");
 }
 function draw(it: Item) {
   const shot = el("img", { className: "shot", src: it.thumb, alt: "Foto scattata" }), b = el("div");
@@ -284,6 +288,7 @@ async function startCam() {
   camInfo(`Video ${cam.videoWidth} × ${cam.videoHeight}. ${still ? "Lo scatto usa la piena risoluzione del sensore." : "Questo browser non permette lo scatto a piena risoluzione: per il codice piccolo rende meglio Foto."}`);
   Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
   void ocrReady().catch(console.error);
+  void eye.start();
   await engine.open();
   void loop();
 }
@@ -657,6 +662,16 @@ async function startCloud() {
   setInterval(() => { if (!document.hidden) schedule(0); }, 60000);
 }
 
+/* ---------- Riconoscimento dal disegno ---------- */
+function visualUi() {
+  const mb = (n: number) => `${Math.round(n / 1e6)} MB`, s = eye.state;
+  const t = { off: "Spento: le carte si riconoscono solo da titolo e codice.", idle: "Si scarica alla prima scansione, circa 30 MB, poi resta su questo dispositivo.", loading: `Preparo: ${eye.progress}%${eye.size ? ` di ${mb(eye.size)}` : ""}. Intanto le carte si riconoscono dal testo.`, ready: "Pronto. Aiuta quando titolo o codice non si leggono bene.", absent: "Non disponibile in questa copia dell'app.", failed: `Non riuscito: ${eye.error}. Le carte si riconoscono dal testo.` }[s];
+  $("eyeinfo").textContent = t;
+  const c = $<HTMLInputElement>("eyeon"), b = $("eyeretry"), n = $("eyenote");
+  c.checked = s !== "off"; c.disabled = s === "absent"; b.hidden = s !== "failed" && s !== "idle"; b.textContent = s === "idle" ? "Scarica ora" : "Riprova";
+  n.hidden = s !== "loading"; n.textContent = `Preparo il riconoscimento dal disegno: ${eye.progress}%`;
+}
+
 /* ---------- Velocità ---------- */
 const OP: Record<string, string> = { edges: "Ricerca dei bordi", flatten: "Correzione ombre", warp: "Raddrizzamento", detect: "Trovare la carta", ocr: "Lettura del testo", total: "Una foto, tutto compreso" };
 const msec = (v: number | null) => (v === null ? "–" : `${v < 10 ? v.toFixed(1).replace(".", ",") : Math.round(v)} ms`);
@@ -714,6 +729,9 @@ async function boot() {
   $("fq").oninput = find;
   $("exp").onclick = () => guard(() => download(`backup-carte-${today()}.json`, new Blob([JSON.stringify({ app: "raccoglitore-carte", v: 1, entries: [...coll.values()] })], { type: "application/json" })));
   $("csv").onclick = () => guard(exportCsv);
+  eye = new Visual(cat); eye.onchange = visualUi; visualUi(); void eye.resume();
+  $("eyeon").onchange = () => eye.setOn($<HTMLInputElement>("eyeon").checked);
+  $("eyeretry").onclick = () => void eye.start(true);
   $("bench").onclick = () => guard(runBench);
   addEventListener("beforeunload", (e) => { if (items.some((i) => i.state !== "added")) e.preventDefault(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden && stream) stopCam(); });

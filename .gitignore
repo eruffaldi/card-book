@@ -2,3 +2,4 @@ node_modules
 dist
 work
 __pycache__
+visual-src/

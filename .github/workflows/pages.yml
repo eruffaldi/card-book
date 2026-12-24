@@ -24,6 +24,15 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_KEY: ${{ vars.SUPABASE_KEY }}
+      # Riconoscimento dal disegno: modello e indice dalla release "embeddings". Se manca, l'app usa solo il testo.
+      - name: Indice visivo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view embeddings --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release download embeddings --repo "$GITHUB_REPOSITORY" --dir visual-src -p embeddings.json -p embeddings.bin -p projection.bin -p dinov2-small-int8.onnx
+          fi
+          npm run visual
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

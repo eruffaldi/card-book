@@ -3,7 +3,7 @@ import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
 import { band, label, resize, strip, rotate180 } from "./vision";
 import { engine } from "./engine";
-import type { Catalog, Match, Reading } from "./catalog";
+import type { Card, Catalog, Match, Reading, Seen } from "./catalog";
 
 export async function unpack(id: string, gz = true): Promise<Uint8Array<ArrayBuffer>> {
   const el = document.getElementById(id)!, bin = atob(el.textContent!.trim());
@@ -44,7 +44,9 @@ export async function read(img: Img, psm: string, reader = 0): Promise<string> {
   await w.setParameters({ tessedit_pageseg_mode: psm as Tesseract.PSM });
   return (await w.recognize(pgm(img) as never)).data.text.replace(/\s+/g, " ").trim();
 }
-export interface Identified { reading: Reading; matches: Match[]; flipped: boolean }
+export interface Identified { reading: Reading; matches: Match[]; flipped: boolean; seen?: Seen[]; seenMs?: number }
+/** Ricerca dal disegno: null quando non è disponibile. */
+export interface Eye { search(img: Img): Promise<Seen[] | null>; has(c: Card): boolean }
 
 const readName = (card: Img, n = 0) => read(band(card, 0.15, 0.025, 0.75, 0.085, 1.8, 0.6), "7", n);
 const readTag = (card: Img, n = 0) => read(label(card, 0.13, 0.937, 0.315, 0.974, 4), "7", n);
@@ -72,9 +74,9 @@ async function look(card: Img, cat: Catalog): Promise<{ best: Look; other?: Look
 }
 
 /** Approfondisce titolo e codice, un passo alla volta, fermandosi appena la carta è certa. */
-async function attempt(l: Look, cat: Catalog): Promise<{ reading: Reading; matches: Match[] }> {
+async function attempt(l: Look, judge: (r: Reading) => Match[], cat: Catalog, clear = false): Promise<{ reading: Reading; matches: Match[] }> {
   const { card } = l;
-  let { tag } = l, reading: Reading = { name: l.name, bottom: tag, tag }, matches = cat.identify(reading);
+  let { tag } = l, reading: Reading = { name: l.name, bottom: tag, tag }, matches = judge(reading);
   if (matches[0]?.sure) return { reading, matches };
   // L'altra posizione del titolo e la sigla nel riquadro.
   const readCode = (n: number) => read(label(card, 0.085, 0.934, 0.168, 0.972, 4, true), "7", n);
@@ -88,19 +90,20 @@ async function attempt(l: Look, cat: Catalog): Promise<{ reading: Reading; match
     tag = all.find((d) => d && all.filter((x) => x === d).length > 2) ?? "";
   }
   reading = { name: `${l.name} ${low}`, bottom: `${known} ${tag}`, tag };
-  matches = cat.identify(reading);
+  matches = judge(reading);
   if (matches[0]?.sure) return { reading, matches };
   const [wide, left] = await both((n) => read(strip(card, 0.04, 0.02, 0.97, 0.115, 1.6), "6", n), (n) => read(strip(card, 0.03, 0.905, 0.5, 0.985, 2.2), "6", n));
   reading = { name: `${reading.name} ${wide}`, bottom: `${reading.bottom} \n ${left}`, tag };
-  matches = cat.identify(reading);
+  matches = judge(reading);
   if (matches[0]?.sure) return { reading, matches };
+  if (clear) return { reading, matches }; // il disegno ha già la risposta: altre letture costano secondi e aggiungono poco
   // A destra sulle carte fino a Sole e Luna.
   const [name3, right] = await both((n) => read(band(card, 0.04, 0.02, 0.8, 0.12, 1.6, 0.5), "11", n), (n) => read(strip(card, 0.5, 0.905, 0.97, 0.985, 2.2), "6", n));
   reading = { name: `${reading.name} ${name3}`, bottom: `${reading.bottom} \n ${right}`, tag };
-  matches = cat.identify(reading);
+  matches = judge(reading);
   if (!matches[0]?.sure) {
     reading = { ...reading, bottom: `${reading.bottom} \n ${await read(strip(card, 0.03, 0.92, 0.97, 0.98, 3), "11")}` };
-    matches = cat.identify(reading);
+    matches = judge(reading);
   }
   return { reading, matches };
 }
@@ -127,26 +130,39 @@ async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
   if (other.matches[0]?.sure) return other;
   return [judge(`${a} ${b}`), first, other].sort((x, y) => Number(y.matches[0]?.sure ?? false) - Number(x.matches[0]?.sure ?? false) || (y.matches[0]?.score ?? 0) - (x.matches[0]?.score ?? 0))[0]!;
 }
-/** `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato. */
-export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true, current?: Job): Promise<Identified> {
+/**
+ * `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato.
+ * Ordine: titolo e codice; se non bastano il disegno; poi letture più approfondite; per ultima tutta la foto.
+ */
+export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true, current?: Job, eye?: Eye): Promise<Identified> {
   job = current;
-  const whole = photo && !found ? await readWhole(photo, cat) : null;
-  if (whole?.matches[0]?.sure) return whole;
-  const a = await fromCard(card, cat, found);
-  // Col bordo trovato e il titolo letto, rileggere tutta la foto non aggiunge nulla: sono gli stessi pixel.
-  if (a.matches[0]?.sure || !photo || (found && a.matches.length)) return a;
-  const b = whole ?? (await readWhole(photo, cat));
-  return b.matches[0]?.sure || (b.matches[0]?.score ?? 0) > (a.matches[0]?.score ?? 0) ? b : a;
+  const a = await fromCard(card, cat, found, eye);
+  if (a.matches[0]?.sure || !photo || (found ? a.matches.length || cat.clear(a.seen) : a.matches.length && cat.clear(a.seen))) return a;
+  const w = await readWhole(photo, cat), b = { ...w, matches: cat.fuse(w.matches, w.reading, a.seen, eye?.has.bind(eye)) };
+  const best = b.matches[0]?.sure || (b.matches[0]?.score ?? 0) > (a.matches[0]?.score ?? 0) ? b : a;
+  return { ...best, seen: a.seen, seenMs: a.seenMs };
 }
-async function fromCard(card: Img, cat: Catalog, found: boolean): Promise<Identified> {
-  const { best: l, other } = await look(card, cat), none = { reading: { name: l.name, bottom: l.tag }, matches: [], flipped: false };
-  if (!l.proof && !found) return none; // niente bordo, niente titolo, niente codice: non c'è altro da leggere
-  let use = l, r = await attempt(l, cat);
-  if (!r.matches.length && !l.proof && other) { const o = await attempt(other, cat); if (o.matches.length) { r = o; use = other; } }
-  // Solo il titolo è chiaro: gli attacchi restringono le stampe possibili.
-  if (r.matches[0]?.level === "name") {
-    const reading = { ...r.reading, body: await read(strip(use.card, 0.05, 0.5, 0.95, 0.9, 1.4), "6") };
-    r = { reading, matches: cat.identify(reading) };
+async function fromCard(card: Img, cat: Catalog, found: boolean, eye?: Eye): Promise<Identified> {
+  const { best, other } = await look(card, cat);
+  let use = best, seen: Seen[] | null = null, seenMs = 0;
+  const first: Reading = { name: use.name, bottom: use.tag, tag: use.tag }, quick = cat.identify(first);
+  if (quick[0]?.sure) return { reading: first, matches: quick, flipped: use.flipped };
+  if (eye) {
+    if (job?.off) throw new Discarded("scartata");
+    const t = performance.now();
+    seen = await eye.search(use.card);
+    if (seen && !use.proof && other && !cat.clear(seen)) { const s = await eye.search(other.card); if (s && (s[0]?.sim ?? 0) > (seen[0]?.sim ?? 0)) { seen = s; use = other; } } // il verso lo decide il disegno
+    seenMs = performance.now() - t;
   }
-  return { ...r, flipped: use.flipped };
+  const extra = seen ? { seen, seenMs } : {}, clear = cat.clear(seen);
+  if (!use.proof && !found && !clear) return { reading: { name: use.name, bottom: use.tag }, matches: [], flipped: false, ...extra };
+  const judge = (r: Reading) => cat.fuse(cat.identify(r), r, seen, eye?.has.bind(eye));
+  let r = await attempt(use, judge, cat, clear);
+  if (!r.matches.length && !use.proof && other && !clear) { const back = use === other ? best : other, o = await attempt(back, judge, cat); if (o.matches.length) { r = o; use = back; } }
+  // Solo il titolo è chiaro: gli attacchi restringono le stampe possibili.
+  if (r.matches[0]?.level === "name" && !clear) {
+    const reading = { ...r.reading, body: await read(strip(use.card, 0.05, 0.5, 0.95, 0.9, 1.4), "6") };
+    r = { reading, matches: judge(reading) };
+  }
+  return { ...r, flipped: use.flipped, ...extra };
 }

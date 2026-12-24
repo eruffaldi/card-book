@@ -49,6 +49,13 @@ export function parseNumbers(text: string): Num[] {
   return out;
 }
 
+/** Carta trovata dal disegno, con la somiglianza (0..1). */
+export interface Seen { card: Card; sim: number }
+/** Soglie tarate su foto vere rovinate apposta: le carte sbagliate restano sotto 0,45 con poco distacco. */
+const SEEN = 0.45, STRONG = 0.52, LEAD = 0.1;
+/** Senza un nome leggibile il disegno propone solo con somiglianza e distacco molto alti: la carta potrebbe mancare dall'indice. */
+const ALONE = 0.7, ALONE_LEAD = 0.2;
+
 export class Catalog {
   readonly sets: SetInfo[] = [];
   readonly cards: Card[] = [];
@@ -145,6 +152,48 @@ export class Catalog {
       if (keep.length === 1 && keep[0]!.hp && keep[0]!.att > 0.5) keep[0]!.level = "likely";
     }
     return keep.slice(0, limit).map(({ card, score, sure, level, why }) => ({ card, score, sure, level, why }));
+  }
+
+  /** Distacco fra il nome più somigliante e il primo nome diverso. */
+  private lead(seen: Seen[]): number { return seen[0]!.sim - (seen.find((s) => s.card.nameId !== seen[0]!.card.nameId)?.sim ?? 0); }
+  /** Il disegno indica con chiarezza un nome solo. */
+  clear(seen: Seen[] | null | undefined): boolean { return !!seen?.[0] && seen[0].sim >= STRONG && this.lead(seen) >= LEAD; }
+
+  /**
+   * Unisce testo e disegno, che sono indizi indipendenti. Il disegno da solo non dà mai certezza: le ristampe hanno
+   * lo stesso disegno e alcune carte non hanno immagine nell'indice. La certezza richiede il numero stampato.
+   */
+  fuse(text: Match[], r: Reading, seen: Seen[] | null | undefined, indexed: (c: Card) => boolean = () => true): Match[] {
+    const top = seen?.[0], lead = text[0];
+    if (!top || top.sim < SEEN) return text;
+    const clear = this.clear(seen);
+    if (lead?.sure) {
+      if (clear && indexed(lead.card) && lead.card.nameId !== top.card.nameId && !seen!.some((s) => s.card === lead.card && s.sim > top.sim - LEAD)) return text.map((m) => ({ ...m, sure: false, why: [...m.why, "il disegno dice altro"] }));
+      return text;
+    }
+    const near = seen!.filter((s) => s.sim >= Math.max(SEEN, top.sim - 0.15)), nums = parseNumbers(`${r.tag ?? ""} \n ${r.bottom}`).filter((n) => !n.guess);
+    const bare = /^\D*(\d{3})\D*$/.exec(r.tag ?? "")?.[1], name = plain(r.name);
+    // "Beedrill" non conferma "Beedrill V": fra nomi con la stessa prima parola vale quello che torna meglio.
+    const says = (c: Card) => {
+      if (name.length < 3) return false;
+      const own = this.names[c.nameId]!, fit = partial(own, name), head = own.split(" ")[0]!;
+      return fit >= 0.8 && !this.names.some((n) => n !== own && n.split(" ")[0] === head && (n.length < own.length ? partial(n, name) > fit + 0.03 : partial(n, name) >= fit && n.includes(own)));
+    };
+    const hit = near.filter(({ card: c }) => nums.some((n) => n.num === normNum(c.num) && !!n.total && +n.total.replace(/^[A-Z]+/, "") === c.set.official) && (says(c) || (c.nameId === top.card.nameId && clear)));
+    const make = (s: Seen, sure: boolean, level: Match["level"], why: string): Match => ({ card: s.card, score: s.sim, sure, level, why: [`disegno ${Math.round(s.sim * 100)}%`, why] });
+    if (hit.length === 1) return [make(hit[0]!, true, "likely", "numero e totale"), ...near.filter((s) => s !== hit[0]).slice(0, 4).map((s) => make(s, false, "name", ""))];
+    // Le energie si somigliano tutte e molte mancano dall'indice: per loro serve il numero.
+    if (!clear || top.card.kind === "Energia") return text;
+    const named = says(top.card);
+    if (!named && (top.sim < ALONE || this.lead(seen!) < ALONE_LEAD)) return text;
+    const same = seen!.filter((s) => s.card.nameId === top.card.nameId && s.sim >= SEEN), rest = same.filter((s) => s.sim < top.sim - 0.08);
+    const alone = same.length - rest.length === 1;
+    // Una ristampa senza immagine con lo stesso nome e numero toglierebbe la certezza.
+    const digits = !!bare && normNum(bare) === normNum(top.card.num) && !this.cards.some((c) => c !== top.card && c.nameId === top.card.nameId && normNum(c.num) === normNum(top.card.num) && !indexed(c));
+    if (digits && named && alone) return [make(top, true, "likely", "numero e nome")];
+    // Un numero letto bene che appartiene a un'altra carta dello stesso nome vince sul disegno.
+    if (lead?.level === "likely") return text;
+    return same.slice(0, 6).map((s) => make(s, false, alone ? "likely" : "name", named ? "nome" : ""));
   }
 
   /** Quanto il testo assomiglia al miglior nome del catalogo (da 5 lettere in su: i più corti escono per caso). */

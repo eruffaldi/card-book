@@ -16,7 +16,7 @@ La fotocamera richiede https, localhost o un file aperto da un browser desktop. 
 `src/engine.ts` sceglie CPU o WebGPU per ogni operazione, misurandole sul dispositivo. La lettura del testo (Tesseract) resta su CPU, con due lettori in parallelo quando ci sono almeno 4 core. Benchmark: sezione **Dati > Velocità**.
 
 ## Indice visivo
-Il workflow **Embeddings** scarica una volta sola le immagini ufficiali da TCGdex, calcola un vettore DINOv2-small per carta e salva `embeddings.bin` e `embeddings.json` nella release `embeddings`. Le immagini non vengono pubblicate. L'app non usa ancora l'indice.
+Il workflow **Embeddings** scarica una volta sola le immagini ufficiali da TCGdex, calcola un vettore DINOv2-small per carta e salva `embeddings.bin` e `embeddings.json` nella release `embeddings`. Le immagini non vengono pubblicate. A ogni pubblicazione `scripts/visual.ts` ne ricava `dist/visual/` (27 MB: modello, indice, motore), che l'app scarica alla prima scansione e conserva nella cache del browser. Il disegno indica i candidati, il testo conferma: senza `visual/` l'app riconosce le carte dal solo testo. Per provarlo in locale: file della release in `visual-src/`, poi `npm run build && npm run visual`.
 
 ## Pubblicazione
 A ogni push su `main` il workflow **Pubblica** esegue i test, costruisce l'app e la mette su GitHub Pages. Va attivato una volta: **Settings > Pages > Source: GitHub Actions**.
@@ -27,6 +27,8 @@ A ogni push su `main` il workflow **Pubblica** esegue i test, costruisce l'app e
 ## Attribuzioni
 - **TCGdex cards-database**, dati delle carte, MIT, © 2021 TCGdex, https://github.com/tcgdex/cards-database. Le immagini ufficiali si caricano da assets.tcgdex.net quando c'è rete.
 - **Tesseract.js 7** e **tesseract.js-core**, Apache 2.0, https://github.com/naptha/tesseract.js (worker modificato in un punto da `scripts/bundle.ts`)
+- **ONNX Runtime Web**, MIT, https://github.com/microsoft/onnxruntime
+- **DINOv2-small** (Meta AI), Apache 2.0, https://github.com/facebookresearch/dinov2
 - **Modello italiano di Tesseract** (`@tesseract.js-data/ita`), Apache 2.0, https://github.com/tesseract-ocr/tessdata_best
 - **supabase-js 2**, MIT, https://github.com/supabase/supabase-js
 - **libheif** tramite `libheif-js`, LGPL 3.0, https://github.com/catdad-experiments/libheif-js e https://github.com/strukturag/libheif (incluso senza modifiche, come blocco separato `p-heif`)
