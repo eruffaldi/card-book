@@ -5,6 +5,7 @@ RUN npm ci
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY supabase/ ./supabase/
+COPY SPEC.md ./
 
 FROM base AS test
 RUN npm run typecheck && npm test
