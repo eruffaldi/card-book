@@ -27,7 +27,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-3xx | Local storage: database, backup, export | `src/store.ts` |
 | SSR-4xx | Synchronisation: account, merge, server rules | `src/cloud.ts`, `supabase/schema.sql` |
 | SSR-5xx | User interface | `src/index.ts`, `src/index.html` |
-| SSR-6xx | Packaging and catalogue data | `scripts/` |
+| SSR-6xx | Packaging and catalogue data | `scripts/`, `embeddings/` |
 
 ### 1.3 Verification methods
 
@@ -221,6 +221,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-602 | SR-040 | Large blocks shall be stored as non-executable text and unpacked after the page has loaded. | I |
 | SSR-603 | SR-040 | The build shall stop if the text-reading worker no longer matches the correction applied to it. | I |
 | SSR-604 | SR-020 | The catalogue extractor shall read the source data without executing it, prefer Italian names, and use English names where Italian ones are missing. | I |
+| SSR-606 | SR-020 | The visual index builder shall produce one image vector per catalogue card with an available image, report the cards without one, and measure retrieval on simulated photos. It shall not publish the images. | I |
 | SSR-605 | SR-015 | The version number shall increase with every published build. | I |
 
 ## 5. Traceability
@@ -253,3 +254,4 @@ Sections 3 and 4 hold the links: each requirement names its parents, and a T in 
 | RISK-15 | SR-040 | Large embedded data blocks the page at start-up. | Deferred unpacking (SSR-602) and reading in a worker. | Low. |
 | RISK-16 | SR-020 | New expansions are missing from the catalogue. | `make catalog` rebuilds it (SSR-604). | Cards are not recognised until the catalogue is updated. |
 | RISK-17 | SR-040 | An update of Tesseract.js breaks the correction applied to its worker. | The build stops (SSR-603). | Low. |
+| RISK-18 | SR-020 | The visual index depends on third-party images and their terms. | Images are fetched once at a limited rate, cached privately and never published (SSR-606). | The terms can change. |

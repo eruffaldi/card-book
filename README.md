@@ -15,6 +15,9 @@ La fotocamera richiede https, localhost o un file aperto da un browser desktop. 
 ## Velocità
 `src/engine.ts` sceglie CPU o WebGPU per ogni operazione, misurandole sul dispositivo. La lettura del testo (Tesseract) resta su CPU, con due lettori in parallelo quando ci sono almeno 4 core. Benchmark: sezione **Dati > Velocità**.
 
+## Indice visivo
+Il workflow **Embeddings** scarica una volta sola le immagini ufficiali da TCGdex, calcola un vettore DINOv2-small per carta e salva `embeddings.bin` e `embeddings.json` nella release `embeddings`. Le immagini non vengono pubblicate. L'app non usa ancora l'indice.
+
 ## Pubblicazione
 A ogni push su `main` il workflow **Pubblica** esegue i test, costruisce l'app e la mette su GitHub Pages. Va attivato una volta: **Settings > Pages > Source: GitHub Actions**.
 
@@ -27,6 +30,7 @@ A ogni push su `main` il workflow **Pubblica** esegue i test, costruisce l'app e
 - **Modello italiano di Tesseract** (`@tesseract.js-data/ita`), Apache 2.0, https://github.com/tesseract-ocr/tessdata_best
 - **supabase-js 2**, MIT, https://github.com/supabase/supabase-js
 - **libheif** tramite `libheif-js`, LGPL 3.0, https://github.com/catdad-experiments/libheif-js e https://github.com/strukturag/libheif (incluso senza modifiche, come blocco separato `p-heif`)
+- **DINOv2-small** di Meta, versione ONNX di `onnx-community/dinov2-small`, Apache 2.0, usato per l'indice visivo
 - **PGlite**, solo nei test, Apache 2.0, https://github.com/electric-sql/pglite
 - **Lexend**, SIL Open Font License 1.1, da Google Fonts quando c'è rete
 

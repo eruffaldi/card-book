@@ -1,0 +1,68 @@
+# Builds the visual index (DINOv2-small vectors of the official card images) and stores it in the "embeddings" release.
+# Images are kept only in the private Actions cache, so later runs download just the new cards.
+name: Embeddings
+on:
+  push:
+    branches: [main]
+    paths: ["embeddings/**", ".github/workflows/embeddings.yml", "src/assets/catalog.json.gz"]
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: Number of cards for a trial run (0 = all; trial runs are not released)
+        default: "0"
+permissions:
+  contents: read
+concurrency:
+  group: embeddings
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    permissions:
+      contents: write
+    env:
+      LIMIT: ${{ inputs.limit || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: embeddings/requirements.txt
+      - run: pip install -r embeddings/requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: work/models
+          key: dinov2-small-v1
+      - name: Model
+        run: |
+          mkdir -p work/models
+          for f in model model_quantized model_fp16 model_q4 model_q4f16; do
+            [ -s work/models/$f.onnx ] || curl -fsSL --retry 3 -o work/models/$f.onnx "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/$f.onnx"
+          done
+          ls -l work/models
+      - uses: actions/cache/restore@v4
+        with:
+          path: work/images
+          key: card-images-${{ github.run_id }}
+          restore-keys: card-images-
+      - name: Extract
+        run: python embeddings/extract.py --models work/models --images work/images --out work/out --limit "$LIMIT"
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: work/images
+          key: card-images-${{ github.run_id }}
+      - name: Report
+        run: cat work/out/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embeddings
+          path: work/out
+      - name: Release
+        if: env.LIMIT == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view embeddings >/dev/null 2>&1 || gh release create embeddings --latest=false --title "Visual index" --notes "DINOv2-small vectors of the catalogue cards, built by the Embeddings workflow. Contains no images."
+          gh release upload embeddings work/out/embeddings.bin work/out/embeddings.json work/out/report.md --clobber
