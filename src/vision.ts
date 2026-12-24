@@ -428,3 +428,68 @@ export function dHash(img: Img): Uint8Array {
   return bits;
 }
 export const hamming = (a: Uint8Array, b: Uint8Array): number => a.reduce((s, v, i) => s + (v !== b[i] ? 1 : 0), 0);
+
+/** Riga di caratteri: estremi del centro, altezza dei caratteri, quanto sono uniformi (0 = identici). */
+export interface TextLine { a: Quad[0]; b: Quad[0]; h: number; n: number; spread: number }
+/**
+ * Cerca righe corte di caratteri alti uguali e allineati, come "053/088", senza leggerle.
+ * Sostituisce l'analisi di pagina del lettore, che su pietra, legno o stoffa si perde nella grana.
+ */
+export function findLines(img: Img): TextLine[] {
+  // Foto scure: i grigi si allargano prima di cercare il contrasto.
+  const g = gray(img), seen = new Uint32Array(256);
+  for (let i = 0; i < g.length; i += 7) seen[g[i]!]!++;
+  let top = 255, n = 0;
+  while (top > 40 && (n += seen[top]!) < g.length / 7 / 50) top--;
+  const k = top < 170 ? 200 / top : 1, G = k > 1 ? g.map((v) => v * k) : g;
+  return [...linesOf(img, G, 11, 23, 9, k > 2), ...linesOf(img, G, 20, 46, 17, true)].sort((p, q) => p.spread - q.spread);
+}
+/** La finestra del contrasto è circa mezza cifra: più larga, l'alone bianco attorno alle cifre delle olografiche le cancella. */
+function linesOf(img: Img, G: Uint8ClampedArray, min: number, max: number, r: number, smooth: boolean): TextLine[] {
+  const { width: w, height: h } = img, g = smooth ? boxBlur(G, w, h, 1) : G, mean = boxBlur(g, w, h, r), out: TextLine[] = [];
+  for (const sign of [1, -1]) {
+    const on = new Uint8Array(w * h);
+    for (let i = 0; i < on.length; i++) on[i] = (mean[i]! - g[i]!) * sign > 14 ? 1 : 0;
+    const c = runs(on, w, h), x0 = new Int32Array(c.n).fill(w), x1 = new Int32Array(c.n), y0 = new Int32Array(c.n).fill(h), y1 = new Int32Array(c.n), area = new Int32Array(c.n);
+    for (let i = 0; i < c.n; i++) { const k = c.root[i]!; x0[k] = Math.min(x0[k]!, c.a[i]!); x1[k] = Math.max(x1[k]!, c.b[i]!); y0[k] = Math.min(y0[k]!, c.y[i]!); y1[k] = Math.max(y1[k]!, c.y[i]! + 1); area[k]! += c.b[i]! - c.a[i]!; }
+    interface Glyph { x: number; X: number; y: number; h: number; next: number; used: boolean }
+    const gl: Glyph[] = [];
+    for (let k = 0; k < c.n; k++) if (c.root[k] === k) {
+      const H = y1[k]! - y0[k]!, W = x1[k]! - x0[k]!, fill = area[k]! / (H * W);
+      if (H >= min && H <= max && W >= H * 0.12 && W <= H * 2.4 && fill > 0.16 && (fill < 0.92 || W < H * 0.55)) gl.push({ x: x0[k]!, X: x1[k]!, y: (y0[k]! + y1[k]!) / 2, h: H, next: -1, used: false });
+    }
+    gl.sort((p, q) => p.x - q.x);
+    for (let i = 0; i < gl.length; i++) {
+      const p = gl[i]!;
+      let best = Infinity;
+      for (let j = i + 1; j < gl.length && gl[j]!.x - p.X < p.h * 0.75; j++) {
+        const q = gl[j]!, gap = q.x - p.X;
+        if (gap < -p.h * 0.45 || q.h > p.h * 1.45 || q.h < p.h * 0.69 || Math.abs(q.y - p.y) > p.h * 0.3) continue;
+        const d = Math.abs(gap) + 2 * Math.abs(q.y - p.y) + Math.abs(q.h - p.h);
+        if (d < best) { best = d; p.next = j; }
+      }
+    }
+    for (let i = 0; i < gl.length; i++) {
+      if (gl[i]!.used) continue;
+      const chain: Glyph[] = [];
+      for (let j = i; j >= 0 && !gl[j]!.used; j = gl[j]!.next) { gl[j]!.used = true; chain.push(gl[j]!); }
+      if (chain.length < 3) continue;
+      const hs = chain.map((p) => p.h).sort((p, q) => p - q), H = hs[hs.length >> 1]!, first = chain[0]!, last = chain[chain.length - 1]!, len = last.X - first.x;
+      if (len < H * (chain.length > 3 ? 2.6 : 1.5) || len > H * 16) continue;
+      // Retta ai minimi quadrati per i centri: serve a raddrizzare la riga.
+      const cx = chain.map((p) => (p.x + p.X) / 2), mx = cx.reduce((s, v) => s + v, 0) / cx.length, my = chain.reduce((s, p) => s + p.y, 0) / chain.length;
+      let sxy = 0, sxx = 0;
+      chain.forEach((p, k) => { sxy += (cx[k]! - mx) * (p.y - my); sxx += (cx[k]! - mx) ** 2; });
+      const m = sxx ? sxy / sxx : 0, off = Math.sqrt(chain.reduce((s, p, k) => s + (p.y - my - m * (cx[k]! - mx)) ** 2, 0) / chain.length);
+      const spread = (hs.reduce((s, v) => s + Math.abs(v - H), 0) / hs.length + off) / H;
+      if (spread > 0.2) continue;
+      out.push({ a: { x: first.x, y: my + m * (first.x - mx) }, b: { x: last.X, y: my + m * (last.X - mx) }, h: H, n: chain.length, spread });
+    }
+  }
+  return out;
+}
+/** Quadrilatero attorno a una riga, allargato di `l`, `r`, `v` altezze di carattere. */
+export function lineQuad(t: TextLine, l: number, r: number, v: number): Quad {
+  const d = Math.hypot(t.b.x - t.a.x, t.b.y - t.a.y) || 1, ux = (t.b.x - t.a.x) / d, uy = (t.b.y - t.a.y) / d, k = (0.5 + v) * t.h, A = { x: t.a.x - ux * l * t.h, y: t.a.y - uy * l * t.h }, B = { x: t.b.x + ux * r * t.h, y: t.b.y + uy * r * t.h };
+  return [{ x: A.x + uy * k, y: A.y - ux * k }, { x: B.x + uy * k, y: B.y - ux * k }, { x: B.x - uy * k, y: B.y + ux * k }, { x: A.x - uy * k, y: A.y + ux * k }];
+}

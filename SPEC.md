@@ -68,6 +68,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SR-021 | UR-002 | The app shall add a card without confirmation only when the printed evidence identifies exactly one catalogue card. |
 | SR-022 | UR-002 | The app shall propose only cards supported by agreeing evidence, and shall otherwise report the card as not recognised. |
 | SR-026 | UR-001, UR-002 | When the text is not sufficient, the app shall compare the artwork with an index of card images on the device, and use the result only as supporting evidence. |
+| SR-027 | UR-001, UR-007 | The app shall identify a card from its printed collector code alone, without needing to see the rest of the card. |
 | SR-025 | UR-002 | The user shall be able to confirm, change, undo or manually search the identification of any scanned card. |
 
 ### 3.3 Throughput and diagnostics
@@ -133,6 +134,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-153 | SR-014 | A first automatic shot with focus below 0.60 shall be retried once. The sharper of the two shall then be kept. | D |
 | SSR-154 | SR-014 | The same card shall be captured again only after it has been out of view for at least 1.5 s. | D |
 | SSR-155 | SR-014 | The flash and vibration shall occur only when a card enters the queue, and the reading outcome shall be shown over the camera view. | D |
+| SSR-158 | SR-014, SR-027 | In code mode the camera shall read the framed area continuously, and add a card only when at least two frames contribute to the result. The same card shall count again only after it has been out of view for at least 1.5 s. | D |
 | SSR-156 | SR-016 | The video module shall group consecutive frames of the same card and queue the sharpest frame of each group. | D |
 | SSR-157 | SR-016 | The photo loader shall decode HEIC with the bundled decoder when the browser cannot open the file. | D |
 
@@ -179,6 +181,11 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-230 | SR-022, SR-026 | Energy cards shall not be proposed from artwork without the collector number. | T |
 | SSR-231 | SR-021, SR-026 | A clear artwork match with a different name shall downgrade a text certainty to a proposal, if the image of the card read is in the index. | T |
 | SSR-232 | SR-024, SR-026 | The artwork shall be compared only when the title and code are not sufficient. A clear match shall skip the slower readings. | D |
+| SSR-233 | SR-027 | The line finder shall locate a row of equally tall characters, tilted up to 9°, dark on light or light on dark, without using the text-reading engine. | T |
+| SSR-234 | SR-021, SR-027 | From the code alone, certainty shall require at least three agreeing readings of the number when the expansion code is read, or four when it is not, and exactly one matching card. | T |
+| SSR-235 | SR-022, SR-027 | From the code alone, the matcher shall propose nothing when fewer than two readings agree or two numbers tie, and shall ask the user to choose when several expansions match. | T |
+| SSR-236 | SR-027 | For cards printed without a set total, the number shall count only next to a known expansion code. | T |
+| SSR-237 | SR-024, SR-027 | When the card edge is not found in a photo, the reader shall look for the printed code before any other reading. | D |
 | SSR-225 | SR-023 | Discarding a card shall stop its reading before the next step and leave the reading engine usable. | D |
 
 ### 4.5 Local storage
@@ -214,6 +221,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | ID | Parent | Requirement | Ver. |
 |---|---|---|---|
 | SSR-501 | SR-025 | Each scanned card shall offer the proposed card, its alternatives, manual search, and the variant, condition and quantity before it is added. | D |
+| SSR-508 | SR-025, SR-027 | Adding by hand and the choice between whole card and code shall be visible at the top of the scan view without scrolling. | D |
 | SSR-502 | SR-025 | A card added automatically shall offer a correction that removes the added copy. | D |
 | SSR-503 | SR-023 | Each waiting or in-progress card shall have a discard button. A single button shall discard them all, and a temporary undo shall restore them in place. | D |
 | SSR-504 | SR-032 | The collection view shall filter by expansion, type and rarity, and sort by date added, expansion, name, HP or number of copies. | D |
@@ -265,4 +273,5 @@ Sections 3 and 4 hold the links: each requirement names its parents, and a T in 
 | RISK-17 | SR-040 | An update of Tesseract.js breaks the correction applied to its worker. | The build stops (SSR-603). | Low. |
 | RISK-19 | SR-026 | The card image is missing from the index (about 1,200 cards) and a similar card is proposed. | Name agreement or very high similarity (SSR-229), confirmation always required (SSR-228). | With the whole name removed from the index, about 1.2% of cards still gave a proposal, mostly the same card under another spelling. |
 | RISK-20 | SR-026 | The 27 MB download fails or the device lacks memory. | Text recognition continues unchanged, retry and switch (SSR-607). | Harder photos are recognised less often. |
+| RISK-21 | SR-027 | A digit is misread in the same way in every reading, and no name or artwork can contradict it. | Different crops and contrast, agreement between readings and frames (SSR-234, SSR-158). The user can correct it (SSR-502). | No wrong card in 91 degraded test images of 7 cards. |
 | RISK-18 | SR-020 | The visual index depends on third-party images and their terms. | Images are fetched once at a limited rate, cached privately and never published (SSR-606). | The terms can change. |

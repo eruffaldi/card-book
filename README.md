@@ -15,6 +15,8 @@ La fotocamera richiede https, localhost o un file aperto da un browser desktop. 
 ## Velocità
 `src/engine.ts` sceglie CPU o WebGPU per ogni operazione, misurandole sul dispositivo. La lettura del testo (Tesseract) resta su CPU, con due lettori in parallelo quando ci sono almeno 4 core. Benchmark: sezione **Dati > Velocità**.
 
+Due percorsi di riconoscimento, da scegliere in alto nella schermata: **Carta** (carta intera) e **Codice** (solo sigla e numero in basso, letti di continuo dal video come un codice a barre).
+
 ## Indice visivo
 Il workflow **Embeddings** scarica una volta sola le immagini ufficiali da TCGdex, calcola un vettore DINOv2-small per carta e salva `embeddings.bin` e `embeddings.json` nella release `embeddings`. Le immagini non vengono pubblicate. A ogni pubblicazione `scripts/visual.ts` ne ricava `dist/visual/` (27 MB: modello, indice, motore), che l'app scarica alla prima scansione e conserva nella cache del browser. Il disegno indica i candidati, il testo conferma: senza `visual/` l'app riconosce le carte dal solo testo. Per provarlo in locale: file della release in `visual-src/`, poi `npm run build && npm run visual`.
 

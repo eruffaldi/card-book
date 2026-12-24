@@ -154,6 +154,41 @@ export class Catalog {
     return keep.slice(0, limit).map(({ card, score, sure, level, why }) => ({ card, score, sure, level, why }));
   }
 
+  /**
+   * Riconosce dal solo codice stampato, senza vedere il resto della carta. `texts`: letture indipendenti dello stesso angolo.
+   * Nome e disegno non possono smentire una cifra sbagliata, quindi il numero deve uscire uguale da più letture:
+   * tre per la certezza, due per una proposta, e nessun altro numero valido in concorrenza.
+   */
+  byCode(texts: string[], limit = 8): Match[] {
+    const votes = new Map<string, { cards: Set<Card>; n: number }>(), codes = new Map<string, number>();
+    const vote = (key: string, cards: Card[], seen: Set<string>) => { if (!cards.length || seen.has(key)) return; seen.add(key); const v = votes.get(key) ?? { cards: new Set<Card>(), n: 0 }; for (const c of cards) v.cards.add(c); v.n++; votes.set(key, v); };
+    for (const raw of texts) {
+      // Il bordo chiaro attorno alle cifre si legge a volte come 1, la barra come 7/: con tre cifre per parte non c'è ambiguità.
+      const t = raw.replace(/(?<!\d)(\d{3})7?\s?\/\s?(\d{3})[1l\])}|]*(?!\d)/g, "$1/$2 ");
+      const seen = new Set<string>(), up = t.toUpperCase(), here = new Set<string>();
+      for (const w of up.split(/[^A-Z0-9]+/)) for (const x of [w, w.replace(/(IT|I?N|T|I)$/, "")]) if (x.length > 2 && this.sets.some((s) => s.code === x)) here.add(x);
+      for (const x of here) codes.set(x, (codes.get(x) ?? 0) + 1);
+      for (const n of parseNumbers(t)) if (!n.guess && n.total) {
+        const total = +n.total.replace(/^[A-Z]+/, "");
+        vote(`${n.num}/${n.total}`, (this.byNum.get(n.num) ?? []).filter((c) => total === c.set.official || (/^[A-Z]/.test(n.total) && n.num.startsWith(n.total.replace(/\d+/, "")) && Math.abs(total - c.set.cards.length) < 3)), seen);
+      }
+      // Energie e promo non stampano il totale: sigla e tre cifre, vicine fra loro.
+      for (const m of up.matchAll(/([A-Z\d]{3,7})(?:[^A-Z\d\n]{1,3}[A-Z]{1,2})?[^A-Z\d\n/]{0,4}(\d{3})(?![\dA-Z]|\s*\/)/g)) for (const x of new Set([m[1]!, m[1]!.replace(/(IT|I?N|T|I)$/, "")])) if (x.length > 2) {
+        const cards = this.sets.filter((s) => s.code === x).flatMap((s) => s.cards.filter((c) => normNum(c.num) === normNum(m[2]!)));
+        vote(`${x} ${normNum(m[2]!)}`, cards, seen);
+      }
+      for (const m of up.matchAll(/(?<![A-Z\d])(SWSH|SM|XY|BW|SVP|HGSS|DP)\s?(\d{2,3})(?![\d/])/g)) vote(`${m[1]}${m[2]}`, this.byNum.get(normNum(m[1]! + m[2]!)) ?? [], seen);
+    }
+    const rank = [...votes.entries()].sort((a, b) => b[1].n - a[1].n), [first, second] = rank;
+    if (!first || first[1].n < 2 || (second && second[1].n >= first[1].n)) return [];
+    const [key, { cards, n }] = first, all = [...cards], best = Math.max(0, ...codes.values());
+    const named = all.filter((c) => codes.get(c.set.code) === best && best > 0 && c.set.code.length > 2), pool = named.length ? named : all;
+    if (pool.length > limit) return [];
+    // La sigla e il totale si controllano a vicenda. Senza sigla, un numero che vale per una sola carta deve uscire quattro volte.
+    const one = pool.length === 1, sure = one && n >= (named.length ? 3 : 4) && !(second && second[1].n * 3 > n);
+    return pool.sort((a, b) => b.set.date.localeCompare(a.set.date)).map((card) => ({ card, score: Math.min(1, n / 4), sure, level: one ? "likely" : "name", why: [`codice ${key}`, `${n} letture`, ...(named.length ? ["sigla"] : [])] }));
+  }
+
   /** Distacco fra il nome più somigliante e il primo nome diverso. */
   private lead(seen: Seen[]): number { return seen[0]!.sim - (seen.find((s) => s.card.nameId !== seen[0]!.card.nameId)?.sim ?? 0); }
   /** Il disegno indica con chiarezza un nome solo. */

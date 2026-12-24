@@ -5,7 +5,7 @@ import { cardSize, dHash, focus, hamming, quadWidth, resize, rotate180, sharpnes
 import { engine } from "./engine";
 import { benchmark, scene } from "./bench";
 import { Visual } from "./visual";
-import { Discarded, WHOLE, identify, ocrReady, unpack, type Job } from "./ocr";
+import { Discarded, WHOLE, identify, readCorner, type Identified, ocrReady, unpack, type Job } from "./ocr";
 import { decodePhoto, type Photo } from "./photo";
 
 interface Claude { use(n: "downloads"): Promise<{ save(o: { filename: string; data: Blob }): Promise<unknown> } | null>; use(n: "sample"): Promise<Sample | null> }
@@ -86,29 +86,34 @@ const jpeg = (img: Img, w: number, q: number) => { const s = toCanvas(img), c = 
 /* ---------- Coda di riconoscimento ---------- */
 /** Dati di debug: da dove viene la foto, quanto è grande la carta al suo interno, quanto è costata. */
 interface Meta { from: string; w: number; h: number; card: number; shot?: number; prep: number; focus: number }
-interface Item { id: number; meta: Meta | null; took: number; seen: string; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void>; job: Job; abort?: AbortController }
+interface Item { corner: boolean; ready?: Match[]; id: number; meta: Meta | null; took: number; seen: string; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void>; job: Job; abort?: AbortController }
 let items: Item[] = [], seq = 0, busy = false, videoNote = "", videoStop = false;
 const direct = () => $<HTMLInputElement>("direct").checked;
 
 /** `photo` è la foto intera, solo quando contiene una carta sola. */
-function enqueue(img: Img, photo: Img | null = null, found = true, meta: Meta | null = null) {
-  const it: Item = { id: ++seq, meta, took: 0, seen: "", img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }), job: { off: false } };
+function enqueue(img: Img, photo: Img | null = null, found = true, meta: Meta | null = null, corner = false, ready?: Match[]) {
+  const it: Item = { corner, ready, id: ++seq, meta, took: 0, seen: "", img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }), job: { off: false } };
   items.unshift(it);
   $("queue").prepend(it.node);
-  void eye.start();
+  if (!corner) void eye.start();
   draw(it);
   status(); void pump();
 }
+/** Riconoscimento dal solo codice stampato: nome, disegno e bordo della carta non servono. */
+async function fromCorner(img: Img, job: Job): Promise<Identified> { const t = await readCorner(img, cat, job); return { reading: { name: "", bottom: t.join(" ") }, matches: cat.byCode(t), flipped: false, corner: true }; }
+let live: Promise<unknown> = Promise.resolve(); // lettura dal vivo in corso: usa gli stessi lettori della coda
 async function pump() {
   if (busy) return;
   busy = true;
+  await live;
   for (let it; (it = [...items].reverse().find((x) => x.state === "wait")); ) {
     const job = it.job;
     it.state = "read"; it.took = 0;
     const t0 = performance.now();
     draw(it); status();
     try {
-      const r = await identify(it.img!, cat, it.photo, it.found, job, eye);
+      const r = it.ready ? { matches: it.ready, reading: { name: "", bottom: it.ready[0]!.why[0]! }, flipped: false } as Identified : it.corner ? await fromCorner(it.img!, job) : await identify(it.img!, cat, it.photo, it.found, job, eye);
+      if (r.corner) { it.corner = true; it.thumb = jpeg(it.photo ?? it.img!, 300, 0.8); }
       if (r.seen?.[0]) it.seen = `disegno ${r.seen[0].card.name} ${Math.round(r.seen[0].sim * 100)}% in ${secs(r.seenMs ?? 0)}`;
       if (job.off) continue; // scartata mentre si leggeva
       it.took = performance.now() - t0;
@@ -127,7 +132,7 @@ async function pump() {
     }
     draw(it);
     const added = (it as Item).state === "added";
-    if (stream) outcome(added ? `${it.pick!.name} aggiunta` : it.pick ? `${it.pick.name}: da confermare` : it.matches.length ? `${it.matches[0]!.card.name}: scegli quale` : "Non riconosciuta", added);
+    if (stream) outcome(added ? `${it.pick!.name} aggiunta` : it.pick ? `${it.pick.name}: da confermare` : it.matches.length ? `${it.corner ? "Numero letto" : it.matches[0]!.card.name}: scegli quale` : "Non riconosciuta", added);
   }
   busy = false;
   status();
@@ -139,7 +144,7 @@ function take(it: Item, m: Match[]) { it.matches = m; const t = m[0]; if (t?.lev
 function choose(it: Item, c: Card | null, sure: boolean) { it.pick = c; it.sure = sure; if (c) it.variant = guessVariant(c); }
 async function confirm(it: Item) {
   if (!it.pick || it.state === "added") return;
-  it.undo = await add(it.pick, it.variant, it.cond, it.qty, it.thumb);
+  it.undo = await add(it.pick, it.variant, it.cond, it.qty, it.corner ? "" : it.thumb); // la foto di un angolo non rappresenta la carta
   it.state = "added"; it.img = it.photo = null;
 }
 function removeItem(it: Item) { items = items.filter((x) => x !== it); it.node.remove(); status(); }
@@ -170,18 +175,19 @@ const select = (opts: [string, string][], v: string, name: string, on: (v: strin
 const secs = (v: number) => (v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1).replace(".", ",")} s`);
 function debugLine(it: Item): string {
   const m = it.meta!;
-  return [`${m.from} ${m.w} × ${m.h}`, it.found ? `carta larga ${Math.round(m.card)} px` : "bordo non trovato", m.shot ? `scatto ${secs(m.shot)}` : "", `fuoco ${Math.round(m.focus * 100)}%`, `preparazione ${secs(m.prep)}`, it.took ? `lettura ${secs(it.took)}` : "", it.seen].filter(Boolean).join(", ");
+  return [`${m.from} ${m.w} × ${m.h}`, it.corner ? "solo codice" : it.found ? `carta larga ${Math.round(m.card)} px` : "bordo non trovato", m.shot ? `scatto ${secs(m.shot)}` : "", it.corner ? "" : `fuoco ${Math.round(m.focus * 100)}%`, `preparazione ${secs(m.prep)}`, it.took ? `lettura ${secs(it.took)}` : "", it.seen].filter(Boolean).join(", ");
 }
 function draw(it: Item) {
-  const shot = el("img", { className: "shot", src: it.thumb, alt: "Foto scattata" }), b = el("div");
+  const shot = el("img", { className: it.corner ? "shot corner" : "shot", src: it.thumb, alt: "Foto scattata" }), b = el("div");
   if (it.state === "wait" || it.state === "read" || it.state === "asking") b.append(el("p", { className: "state" }, it.state === "wait" ? "In attesa" : it.state === "read" ? "Leggo la carta…" : "Claude guarda la foto…"), el("div", { className: "row", style: "margin-top:8px" }, el("button", { onclick: () => discard([it]) }, "Scarta")));
   else if (it.state === "added") b.append(el("h3", {}, it.pick!.name), el("p", {}, label(it.pick!)), el("p", { className: "state ok" }, `Nella raccolta: ${it.qty} × ${it.variant}`),
     el("div", { className: "row", style: "margin-top:8px" }, el("button", { onclick: () => guard(async () => { await it.undo?.(); it.state = "done"; it.sure = false; draw(it); status(); }) }, "Correggi"), el("button", { onclick: () => removeItem(it) }, "Togli dall'elenco")));
   else {
     const p = it.pick;
     if (p) b.append(el("h3", {}, p.name), el("p", {}, `${label(p)}, ${p.rarity.toLowerCase()}`), el("p", { className: `state ${it.sure ? "ok" : "warn"}` }, it.sure ? "Riconosciuta" : "Controlla che sia lei"));
+    else if (it.matches.length && it.corner) b.append(el("h3", {}, "Quale di queste?"), el("p", { className: "state warn" }, "Il numero si legge, ma vale per più espansioni. Tocca la carta giusta."));
     else if (it.matches.length) b.append(el("h3", {}, `${it.matches[0]!.card.name}: quale?`), el("p", { className: "state warn" }, "Il nome si legge, il numero no. Tocca la carta giusta."));
-    else b.append(el("h3", {}, "Non riconosciuta"), el("p", { className: "soft" }, "Cercala a mano oppure rifai la foto più da vicino, senza riflessi."));
+    else b.append(el("h3", {}, "Non riconosciuta"), el("p", { className: "soft" }, it.corner ? "Rifai la foto con sigla e numero nitidi, ben dritti e senza riflessi, oppure cercala a mano." : "Cercala a mano, rifai la foto più da vicino senza riflessi, oppure prova Codice, in alto."));
     if (it.read && !it.sure) b.append(el("p", { className: "small soft", style: "overflow-wrap:anywhere" }, `Testo letto: ${it.read.slice(0, 90)}`));
     const opts = it.matches.map((m) => m.card);
     if (p && !opts.includes(p)) opts.unshift(p);
@@ -285,6 +291,7 @@ async function startCam() {
   const mine = stream;
   await openStill(stream.getVideoTracks()[0]!);
   if (stream !== mine) return;
+  zoomFor();
   camInfo(`Video ${cam.videoWidth} × ${cam.videoHeight}. ${still ? "Lo scatto usa la piena risoluzione del sensore." : "Questo browser non permette lo scatto a piena risoluzione: per il codice piccolo rende meglio Foto."}`);
   Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
   void ocrReady().catch(console.error);
@@ -312,6 +319,7 @@ async function biggest(img: Img): Promise<Quad | null> { return (await engine.de
 async function tick() {
   const mine = stream;
   if (!mine) return;
+  if (cam.videoWidth && mode === "code") { await tickCode(mine); return; }
   if (cam.videoWidth) {
     const img = grab(cam, cam.videoWidth, cam.videoHeight, 420), q = await biggest(img), auto = $<HTMLInputElement>("auto").checked;
     if (stream !== mine) return; // chiusa durante il calcolo
@@ -333,6 +341,64 @@ async function tick() {
     track.quad = q;
   }
 }
+/** Riquadro da leggere in "Solo codice", dentro la parte visibile del video. */
+function codeBox(w: number, h: number): Quad {
+  const box = over.getBoundingClientRect(), k = Math.max(box.width / w, box.height / h) || 1, W = Math.min(w, box.width / k) * 0.86, H = Math.min(W * 0.36, h * 0.5), x = (w - W) / 2, y = (h - H) / 2;
+  return [{ x, y }, { x: x + W, y }, { x: x + W, y: y + H }, { x, y: y + H }];
+}
+/** Ritaglio del riquadro alla risoluzione piena del video, con un po' di margine. */
+function codeCrop(): Img {
+  const q = codeBox(cam.videoWidth, cam.videoHeight), W = q[1].x - q[0].x, H = q[2].y - q[0].y, mx = W * 0.05, my = H * 0.15, w = W + 2 * mx, h = H + 2 * my, k = Math.min(1, 1500 / w), c = el("canvas", { width: Math.round(w * k), height: Math.round(h * k) }), g = c.getContext("2d", { willReadFrequently: true })!;
+  g.imageSmoothingQuality = "high"; g.drawImage(cam, q[0].x - mx, q[0].y - my, w, h, 0, 0, c.width, c.height);
+  const d = g.getImageData(0, 0, c.width, c.height);
+  return { data: d.data, width: d.width, height: d.height };
+}
+const code = { frames: [] as string[][], last: "", seen: 0 };
+/** Legge di continuo il riquadro, come un lettore di codici: la carta entra quando fotogrammi diversi concordano. */
+async function tickCode(mine: MediaStream) {
+  const w = cam.videoWidth, h = cam.videoHeight;
+  over.width = w; over.height = h;
+  const g = over.getContext("2d")!, q = codeBox(w, h);
+  g.fillStyle = "#0008"; g.fillRect(0, 0, w, h); g.clearRect(q[0].x, q[0].y, q[1].x - q[0].x, q[2].y - q[0].y);
+  g.lineWidth = w / 120; g.strokeStyle = code.last ? "#63d294" : "#ffd21f"; g.strokeRect(q[0].x, q[0].y, q[1].x - q[0].x, q[2].y - q[0].y);
+  if (busy || !$<HTMLInputElement>("auto").checked) { if (!busy) hint("Metti sigla e numero nel riquadro, poi scatta"); return; }
+  const img = codeCrop(), job: Job = { off: false }, reading = readCorner(img, cat, job);
+  live = reading.catch(() => undefined);
+  const t = await reading;
+  if (stream !== mine || mode !== "code") return;
+  const now = performance.now(), alone = cat.byCode([...t, ...t]); // cosa si vede in questo fotogramma
+  if (alone.length) code.frames = [...code.frames, t].slice(-4); else if (now - code.seen > 1500) { code.frames = []; code.last = ""; }
+  const key = (m: Match[]) => m.map((x) => x.card.id).join();
+  if (alone.length && key(alone) === code.last) { code.seen = now; hint("Presa. Passa alla prossima"); return; }
+  if (alone.length) code.seen = now;
+  const m = code.frames.length > 1 ? cat.byCode(code.frames.flat()) : [];
+  // Un solo fotogramma può leggere male una cifra: la stessa carta non va contata due volte.
+  if (m.length && key(m) === code.last) { code.frames = []; hint("Presa. Passa alla prossima"); return; }
+  if (!m.length || (!m[0]!.sure && code.frames.length < 4)) { hint(alone.length ? "Ci sono, tienila ferma" : "Metti sigla e numero nel riquadro, da vicino"); return; }
+  code.last = key(m); code.frames = []; code.seen = now;
+  keepCode(img, m);
+}
+function keepCode(img: Img, ready?: Match[]) {
+  enqueue(img, null, false, { from: "Fotogramma", w: cam.videoWidth, h: cam.videoHeight, card: 0, prep: 0, focus: 0 }, true, ready);
+  const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
+  try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
+  outcome("Presa");
+}
+type Mode = "card" | "code";
+let mode: Mode = "card";
+function setMode(m: Mode) {
+  mode = m;
+  for (const b of document.querySelectorAll<HTMLElement>("[data-mode]")) b.setAttribute("aria-pressed", String(b.dataset.mode === m));
+  $("how").textContent = m === "code" ? "Inquadra solo l'angolo in basso a sinistra, con sigla e numero, per esempio POR IT 053/088." : "Appoggia la carta su un fondo di colore diverso, con il numero in basso ben leggibile.";
+  $("tip").textContent = m === "code" ? "Basta il codice: il resto della carta può restare fuori. Sulle carte vecchie, dove il numero è a destra, inquadra quello." : "In una foto possono stare più carte: lascia un dito di spazio fra l'una e l'altra. Nel video mostrale una alla volta, ferme per un secondo.";
+  Object.assign(code, { frames: [], last: "", seen: 0 }); Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
+  zoomFor();
+}
+/** Il doppio dello zoom permette di stare a una distanza in cui il telefono mette a fuoco. */
+function zoomFor() {
+  const t = stream?.getVideoTracks()[0], z = (t?.getCapabilities?.() as { zoom?: { min: number; max: number } } | undefined)?.zoom;
+  if (t && z) void t.applyConstraints({ advanced: [{ zoom: mode === "code" ? Math.min(z.max, Math.max(z.min, 2)) : Math.max(z.min, 1) } as MediaTrackConstraintSet] }).catch(() => undefined);
+}
 /** Un errore in un fotogramma non deve fermare la fotocamera. */
 async function loop() {
   const mine = stream;
@@ -351,6 +417,7 @@ async function inFocus(q: Quad, width: number, held: number): Promise<boolean> {
 }
 /** Con `auto`, uno scatto sfocato si scarta subito e non entra in coda. Dice se la foto è stata tenuta. */
 async function shoot(auto = false): Promise<boolean> {
+  if (mode === "code") { keepCode(codeCrop()); return true; }
   const w = cam.videoWidth, h = cam.videoHeight, frame = el("canvas", { width: w, height: h });
   frame.getContext("2d")!.drawImage(cam, 0, 0);
   if (still && stillFails < 2) hint("Scatto, tienila ferma");
@@ -407,6 +474,11 @@ async function photos(files: File[]) {
     const t0 = performance.now();
     let im: Awaited<ReturnType<typeof decodePhoto>>;
     try { im = await decodePhoto(f); } catch (e) { console.error(e); toast(`${f.name}: ${e instanceof Error ? e.message : String(e)}`); continue; }
+    if (mode === "code") {
+      const img = grab(im.source, im.width, im.height, 3200), m = { from: "Foto", w: im.width, h: im.height, card: 0, prep: performance.now() - t0, focus: 0 };
+      im.close(); enqueue(img, null, false, m, true); n++;
+      continue;
+    }
     const small = grab(im.source, im.width, im.height, 900);
     const found = await engine.detect(small), whole = found.length < 2 ? forReading(im.source, im.width, im.height) : null;
     const cards = await cut(im.source, im.width, im.height, found.length ? found.map((c) => c.quad) : [guide(small.width, small.height, Math.abs(im.width / im.height - 63 / 88) < 0.06 ? 1 : 0.92)], small.width);
@@ -717,6 +789,8 @@ async function boot() {
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) b.onclick = () => tab(b.dataset.tab!);
   for (const b of document.querySelectorAll<HTMLElement>("[data-close]")) b.onclick = () => b.closest("dialog")!.close();
   $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("shoot").onclick = () => void guard(() => shoot());
+  for (const b of document.querySelectorAll<HTMLElement>("[data-mode]")) b.onclick = () => setMode(b.dataset.mode as Mode);
+  setMode("card");
   $("manual").onclick = () => openFinder(openDetail);
   files("photo", photos); files("video", (f) => videoFile(f[0]!)); files("imp", (f) => restore(f[0]!));
   $("addall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && x.pick)) { await confirm(i); draw(i); } status(); });

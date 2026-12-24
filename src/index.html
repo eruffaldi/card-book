@@ -61,15 +61,18 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 #scan{padding:20px 0 48px}
 #scan>.wrap{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:28px;align-items:start}
 @media(max-width:860px){#scan>.wrap{grid-template-columns:minmax(0,1fr)}}
-#stage{position:relative;background:#1d1a16;color:#f6f2ea;border-radius:16px;overflow:hidden;aspect-ratio:4/5;max-height:72vh;width:100%;display:grid;place-items:center}
+#stage{position:relative;background:#1d1a16;color:#f6f2ea;border-radius:16px;overflow:hidden;aspect-ratio:4/5;max-height:max(300px,min(72vh,calc(100dvh - 250px)));width:100%;display:grid;place-items:center}
 #stage video,#stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 #idle{position:relative;text-align:center;padding:24px;display:grid;gap:14px;justify-items:center;max-width:380px}
 #idle svg{width:min(180px,40%);height:auto}
 #live{position:absolute;inset:auto 0 0;display:flex;gap:10px;justify-content:center;padding:14px;z-index:2;background:linear-gradient(#0000,#000a)}
 #live button{background:#f6f2ea;color:#1d1a16}#live .main{background:#d42a12;color:#fff}
-#outcome{position:absolute;top:44px;left:50%;transform:translateX(-50%);max-width:92%;z-index:2;background:#1d1a16;color:#ffd21f;border-radius:99px;padding:6px 16px;font-weight:500}#outcome.ok{background:#14703c;color:#fff}
+#outcome{position:absolute;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;top:44px;left:50%;transform:translateX(-50%);max-width:92%;z-index:2;background:#1d1a16;color:#ffd21f;border-radius:99px;padding:6px 16px;font-weight:500}#outcome.ok{background:#14703c;color:#fff}
 #hint{position:absolute;top:12px;left:12px;right:12px;text-align:center;z-index:2;text-shadow:0 1px 4px #000,0 0 2px #000;font-weight:500}
 #flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;z-index:3}#flash.on{animation:fl .3s}@keyframes fl{from{opacity:.85}}
+.top{margin-bottom:12px;flex-wrap:nowrap;gap:8px}.top>button{flex:none}.seg{display:flex;flex:1;min-width:0}.seg button{flex:1;border-radius:0;padding-inline:6px}.seg button:first-child{border-radius:8px 0 0 8px}.seg button:last-child{border-radius:0 8px 8px 0}.seg [aria-pressed=true]{background:var(--ink,#1d1a16);color:#ffd21f}
+@media(max-width:480px){.top button{font-size:15px;padding-inline:10px}}
+.item .shot.corner{aspect-ratio:auto;object-fit:contain}
 .inputs{margin-top:14px}.inputs>*{flex:1 1 130px}
 .opt{display:flex;gap:10px;align-items:center;margin-top:12px;cursor:pointer;min-height:44px}
 #queue{display:grid;gap:0;margin-top:12px}
@@ -86,11 +89,13 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 </style>
 <section id="scan" role="tabpanel"><div class="wrap">
 <div>
+<div class="row top"><button id="manual">Aggiungi a mano</button>
+<div class="seg" role="group" aria-label="Cosa inquadrare"><button data-mode="card" aria-pressed="true">Carta</button><button data-mode="code" aria-pressed="false">Codice</button></div></div>
 <div id="stage">
 <video id="cam" playsinline muted hidden></video><canvas id="overlay" hidden></canvas>
 <div id="idle">
 <svg viewBox="0 0 180 200" aria-hidden="true"><g fill="none" stroke="#ffd21f" stroke-width="7" stroke-linecap="round"><path d="M10 40V14h26M144 14h26v26M170 160v26h-26M36 186H10v-26"/></g><g transform="rotate(-7 90 100)"><rect x="43" y="34" width="94" height="131" rx="7" fill="#ffd21f"/><rect x="51" y="54" width="78" height="52" fill="#4fa3d8"/><path d="M51 96l22-22 16 14 14-20 26 28v10H51z" fill="#2f7d4a"/><circle cx="113" cy="66" r="6" fill="#fff"/><path d="M52 45h44M53 120h72M53 131h58M53 156h26" stroke="#1d1a16" stroke-width="5"/></g></svg>
-<p>Appoggia la carta su un fondo di colore diverso, con il numero in basso ben leggibile.</p>
+<p id="how"></p>
 <button class="main" id="start">Apri la fotocamera</button>
 </div>
 <p id="hint" role="status" hidden></p><p id="outcome" role="status" hidden></p>
@@ -101,9 +106,8 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 <div class="row inputs">
 <label class="btn" tabindex="0">Foto<input type="file" id="photo" accept="image/*" multiple hidden></label>
 <label class="btn" tabindex="0">Video<input type="file" id="video" accept="video/*" hidden></label>
-<button id="manual">Cerca a mano</button>
 </div>
-<p class="small soft" style="margin-top:10px">In una foto possono stare più carte: lascia un dito di spazio fra l'una e l'altra. Nel video mostrale una alla volta, ferme per un secondo.</p>
+<p id="tip" class="small soft" style="margin-top:10px">In una foto possono stare più carte: lascia un dito di spazio fra l'una e l'altra. Nel video mostrale una alla volta, ferme per un secondo.</p>
 <label class="opt"><input type="checkbox" id="auto" checked><span>Scatta da sola quando la carta è ferma</span></label>
 <label class="opt" style="margin-top:0"><input type="checkbox" id="direct" checked><span>Aggiungi subito le carte riconosciute con certezza</span></label>
 </div>

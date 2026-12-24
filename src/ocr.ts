@@ -1,7 +1,7 @@
 /** Lettura del testo con Tesseract, interamente locale: motore, worker e lingua sono nell'HTML. */
 import Tesseract from "tesseract.js";
 import type { Img } from "./vision";
-import { band, label, resize, strip, rotate180 } from "./vision";
+import { CARD_W, band, findLines, label, lineQuad, resize, strip, rotate180, warp, type TextLine } from "./vision";
 import { engine } from "./engine";
 import type { Card, Catalog, Match, Reading, Seen } from "./catalog";
 
@@ -44,7 +44,7 @@ export async function read(img: Img, psm: string, reader = 0): Promise<string> {
   await w.setParameters({ tessedit_pageseg_mode: psm as Tesseract.PSM });
   return (await w.recognize(pgm(img) as never)).data.text.replace(/\s+/g, " ").trim();
 }
-export interface Identified { reading: Reading; matches: Match[]; flipped: boolean; seen?: Seen[]; seenMs?: number }
+export interface Identified { reading: Reading; matches: Match[]; flipped: boolean; seen?: Seen[]; seenMs?: number; corner?: boolean }
 /** Ricerca dal disegno: null quando non è disponibile. */
 export interface Eye { search(img: Img): Promise<Seen[] | null>; has(c: Card): boolean }
 
@@ -107,6 +107,59 @@ async function attempt(l: Look, judge: (r: Reading) => Match[], cat: Catalog, cl
   }
   return { reading, matches };
 }
+/** Un numero da collezione, anche con la barra letta male: "053/088", "TG05/TG30", "SWSH123". */
+const CODE = /[A-Z]{0,2}\d{1,3}\s*[/|]\s*[A-Z]{0,2}\d{2,3}|[A-Z]{2,4}\s?\d{2,3}(?!\d)/i;
+/**
+ * Legge solo il codice stampato in basso, senza vedere la carta. Prima trova le righe che hanno la forma di un codice,
+ * poi ne legge poche, raddrizzate; quella giusta si rilegge con ritagli e contrasti diversi, così le letture sono indipendenti.
+ */
+export async function readCorner(img: Img, cat: Catalog, current?: Job): Promise<string[]> {
+  job = current;
+  const lines: { t: TextLine; src: Img }[] = findLines(img).map((t) => ({ t, src: img }));
+  if (Math.min(img.width, img.height) > 700) { const half = resize(img, img.width >> 1); lines.push(...findLines(half).filter((t) => t.h > 22).map((t) => ({ t, src: half }))); } // cifre molto grandi
+  const cut = ({ t, src }: { t: TextLine; src: Img }, l: number, r: number, v: number, px: number) => {
+    const q = lineQuad(t, l, r, v), k = px / t.h, w = Math.round(Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y) * k), h = Math.round(Math.hypot(q[3].x - q[0].x, q[3].y - q[0].y) * k);
+    return warp(src, q, w, h);
+  };
+  const flat = (i: Img) => strip(i, 0, 0, 1, 1, i.width / CARD_W), texts: string[] = [];
+  // La sigla sta in un riquadro a sinistra del numero, mezza cifra più in alto: bianca su nero o nera su bianco.
+  const readBox = async (h: { t: TextLine; src: Img }): Promise<string[]> => {
+    const at = (k: number) => ({ x: h.t.a.x - k * dirX(h.t) + 0.5 * dirY(h.t), y: h.t.a.y - k * dirY(h.t) - 0.5 * dirX(h.t) }), out: string[] = [];
+    for (const [px, psm] of [[48, "8"], [34, "7"]] as const) {
+      const tag = cut({ ...h, t: { ...h.t, a: at(5), b: at(0.4) } }, 0, 0, 0.75, px);
+      out.push(...(await both((n) => read(label(tag, 0, 0, 1, 1, 1, true), psm, n), (n) => read(label(invert(tag), 0, 0, 1, 1, 1, true), psm, n))));
+      if (out.some((t) => cat.knownCode(t))) break;
+    }
+    return out;
+  };
+  const best = lines.sort((a, b) => a.t.spread - b.t.spread).slice(0, 24);
+  let hit: (typeof best)[number] | undefined;
+  const bare: { l: (typeof best)[number]; num: string }[] = [];
+  for (let i = 0; i < best.length && !hit; i += 2) {
+    const a = best[i]!, b = best[i + 1], [x, y] = await both((n) => read(flat(cut(a, 0.5, 0.5, 0.45, 38)), "7", n), (n) => (b ? read(flat(cut(b, 0.5, 0.5, 0.45, 38)), "7", n) : Promise.resolve("")));
+    for (const [t, l] of [[x, a], [y, b]] as const) {
+      if (l && !hit && CODE.test(t) && cat.byCode([t, t], 99).length) { hit = l; texts.push(t); }
+      const only = /^\D*(\d{3})\D*$/.exec(t);
+      if (l && only) bare.push({ l, num: only[1]! });
+    }
+  }
+  // Energie e promo recenti: tre cifre senza totale, che valgono solo accanto a una sigla vera.
+  if (!hit) for (const { l } of bare.slice(0, 4)) {
+    const code = (await readBox(l)).map((t) => cat.knownCode(t)).find(Boolean);
+    if (!code) continue;
+    const more = [...(await both((n) => read(cut(l, 0.4, 0.4, 0.35, 46), "7", n), (n) => read(flat(cut(l, 0.5, 0.5, 0.45, 38)), "7", n))), ...(await both((n) => read(flat(cut(l, 0.3, 0.3, 0.6, 30)), "7", n), (n) => read(cut(l, 0.6, 0.6, 0.5, 56), "7", n)))];
+    return more.flatMap((t) => { const d = /^\D*(\d{3})\D*$/.exec(t); return d ? [`${code} ${d[1]}`] : []; });
+  }
+  if (!hit) return texts;
+  const h = hit;
+  texts.push(...(await both((n) => read(cut(h, 0.4, 0.4, 0.35, 46), "7", n), (n) => read(flat(cut(h, 0.8, 0.3, 0.6, 30)), "7", n))), ...(await readBox(h)));
+  if (!cat.byCode(texts)[0]?.sure) texts.push(...(await both((n) => read(cut(h, 0.3, 0.6, 0.5, 34), "7", n), (n) => read(flat(cut(h, 0.5, 0.2, 0.4, 52)), "7", n))));
+  return texts;
+}
+/** Un'altezza di carattere nel verso della riga. */
+const dirX = (t: TextLine) => ((t.b.x - t.a.x) / Math.hypot(t.b.x - t.a.x, t.b.y - t.a.y)) * t.h, dirY = (t: TextLine) => ((t.b.y - t.a.y) / Math.hypot(t.b.x - t.a.x, t.b.y - t.a.y)) * t.h;
+const invert = (img: Img): Img => { const d = new Uint8ClampedArray(img.data); for (let i = 0; i < d.length; i++) if (i % 4 < 3) d[i] = 255 - d[i]!; return { ...img, data: d }; };
+
 /** Lato corto della foto per la lettura intera: due scale, perché una scritta che sfugge a una esce spesso nell'altra. */
 export const WHOLE = 1280;
 const WHOLE_2 = 1000;
@@ -136,8 +189,15 @@ async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
  */
 export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true, current?: Job, eye?: Eye): Promise<Identified> {
   job = current;
+  let corner: Identified | undefined;
+  if (!found && photo) { // forse è solo l'angolo col codice, o la carta si confonde col fondo: il codice si trova anche da solo
+    const texts = await readCorner(photo, cat, current);
+    corner = { reading: { name: "", bottom: texts.join(" ") }, matches: cat.byCode(texts), flipped: false, corner: true };
+    if (corner.matches[0]?.sure) return corner;
+  }
   const a = await fromCard(card, cat, found, eye);
   if (a.matches[0]?.sure || !photo || (found ? a.matches.length || cat.clear(a.seen) : a.matches.length && cat.clear(a.seen))) return a;
+  if (corner?.matches.length && !a.matches.length) return { ...corner, seen: a.seen, seenMs: a.seenMs };
   const w = await readWhole(photo, cat), b = { ...w, matches: cat.fuse(w.matches, w.reading, a.seen, eye?.has.bind(eye)) };
   const best = b.matches[0]?.sure || (b.matches[0]?.score ?? 0) > (a.matches[0]?.score ?? 0) ? b : a;
   return { ...best, seen: a.seen, seenMs: a.seenMs };
