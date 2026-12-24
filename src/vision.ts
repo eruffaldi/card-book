@@ -385,6 +385,26 @@ export function band(img: Img, x0: number, y0: number, x1: number, y1: number, z
   return { data: out, width: ow, height: oh };
 }
 
+/**
+ * Messa a fuoco da 0 a 1: quanto sono ripidi i bordi più netti rispetto al loro salto di luminosità.
+ * A differenza del laplaciano non dipende dal disegno né dalla luce. Vale la direzione peggiore, così si vede anche il mosso.
+ */
+export function focus(card: Img): number {
+  const g = gray(card), w = card.width, h = card.height, R = 6, MIN = 40;
+  const axis = (lines: number, len: number, across: number, along: number) => {
+    const s: number[] = [];
+    for (let j = 2; j < lines - 2; j += 3) for (let i = R, o = j * across + R * along; i < len - R; i++, o += along) {
+      const d = Math.abs(g[o + along]! - g[o - along]!);
+      if (d < 8 || d < Math.abs(g[o + 2 * along]! - g[o]!) || d <= Math.abs(g[o]! - g[o - 2 * along]!)) continue; // solo il centro del bordo
+      let lo = 255, hi = 0;
+      for (let k = -R; k <= R; k++) { const v = g[o + k * along]!; if (v < lo) lo = v; if (v > hi) hi = v; }
+      if (hi - lo >= MIN) s.push(d / (hi - lo));
+    }
+    return s.length < 80 ? 0 : s.sort((a, b) => a - b)[Math.floor(s.length * 0.9)]!;
+  };
+  return Math.min(axis(h, w, w, 1), axis(w, h, 1, w));
+}
+
 /** Varianza del laplaciano: più è alta, più l'immagine è nitida. */
 export function sharpness(img: Img): number {
   const g = gray(img), { width: w, height: h } = img;

@@ -6,7 +6,7 @@ import "fake-indexeddb/auto";
 import { Catalog, normNum, parseNumbers, partial, plain } from "../catalog";
 import { IdbDb, LocalStore, MemoryDb, csvCell, entryId, merge, parseBackup, type Entry } from "../store";
 import { sniff } from "../photo";
-import { boxBlur, detectCards, dHash, hamming, homography, label, rotate180, runs, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
+import { boxBlur, detectCards, dHash, focus, hamming, homography, label, rotate180, runs, sharpness, toQuad, warp, type Img, type Quad } from "../vision";
 
 const cat = new Catalog(JSON.parse(gunzipSync(readFileSync(new URL("../assets/catalog.json.gz", import.meta.url))).toString()));
 const entry = (o: Partial<Entry> = {}): Entry => ({ id: "x|Normale|NM", card: "x", variant: "Normale", cond: "NM", qty: 1, note: "", thumb: "", added: "2026-01-01", ...o });
@@ -96,6 +96,16 @@ test("SSR-112 il ritaglio della scritta cancella cornici e pezzi sul margine", (
   box(0, 5, 6, 30); box(20, 12, 4, 14); box(30, 12, 4, 14); box(10, 34, 85, 2);
   const l = label(s, 0, 0, 1, 1, 1), dark = (x: number, y: number) => l.data[((y + 24) * l.width + x + 24) * 4]! < 100;
   assert.ok(dark(22, 18) && dark(32, 18)); assert.ok(!dark(2, 18) && !dark(50, 34));
+});
+test("SSR-113 il fuoco cala con la sfocatura, non con la luce, e vede il mosso", () => {
+  const w = 744, h = 500, make = (rx: number, ry: number, gain: number): Img => {
+    let f = Float32Array.from({ length: w * h }, (_, i) => (((i % w) >> 5) + (((i / w) | 0) >> 5)) % 2 ? 220 : 40);
+    const line = (n: number, step: number) => { if (!n) return; const o = new Float32Array(f.length); for (let i = 0; i < f.length; i++) { let s = 0; for (let k = -n; k <= n; k++) s += f[Math.min(f.length - 1, Math.max(0, i + k * step))]!; o[i] = s / (2 * n + 1); } f = o; };
+    line(rx, 1); line(ry, w);
+    const d = new Uint8ClampedArray(w * h * 4); f.forEach((v, i) => d.fill(v * gain, i * 4, i * 4 + 3)); return { data: d, width: w, height: h };
+  };
+  const sharp = focus(make(0, 0, 1)), dark = focus(make(0, 0, 0.45)), soft = focus(make(4, 4, 1)), moved = focus(make(4, 0, 1));
+  assert.ok(sharp > 0.9 && Math.abs(sharp - dark) < 0.05, `${sharp} ${dark}`); assert.ok(soft < 0.45, String(soft)); assert.ok(moved < 0.45, String(moved));
 });
 test("SSR-301 il database conserva, aggiorna e cancella", async () => { const s = await idb("t1"); await s.put(entry()); await s.put(entry({ qty: 3 })); assert.equal((await s.all())[0]!.qty, 3); await s.remove("x|Normale|NM"); assert.equal((await s.all()).length, 0); await s.replace([entry({ id: "a" }), entry({ id: "b" })]); assert.equal((await (await idb("t1")).all()).length, 2); });
 test("SSR-302 memoria di riserva con la stessa interfaccia", async () => { const s = local(); await s.put(entry()); assert.equal((await s.all()).length, 1); assert.equal(s.durable, false); });

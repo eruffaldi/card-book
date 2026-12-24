@@ -34,7 +34,12 @@ export function pgm(img: Img): Uint8Array {
   for (let i = 0, j = head.length; i < n; i++, j++) out[j] = img.data[i * 4]!;
   return out;
 }
+/** Lettura annullabile: ci si ferma prima del prossimo passo, mai a metà di uno, così i lettori restano in ordine. */
+export interface Job { off: boolean }
+export class Discarded extends Error {}
+let job: Job | undefined;
 export async function read(img: Img, psm: string, reader = 0): Promise<string> {
+  if (job?.off) throw new Discarded("scartata");
   const ws = await ocrReady(), w = ws[reader % ws.length]!;
   await w.setParameters({ tessedit_pageseg_mode: psm as Tesseract.PSM });
   return (await w.recognize(pgm(img) as never)).data.text.replace(/\s+/g, " ").trim();
@@ -91,7 +96,8 @@ async function readWhole(photo: Img, cat: Catalog): Promise<Identified> {
   return [judge(`${a} ${b}`), first, other].sort((x, y) => Number(y.matches[0]?.sure ?? false) - Number(x.matches[0]?.sure ?? false) || (y.matches[0]?.score ?? 0) - (x.matches[0]?.score ?? 0))[0]!;
 }
 /** `photo`: foto intera, se contiene una sola carta. `found`: il bordo della carta è stato trovato. */
-export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true): Promise<Identified> {
+export async function identify(card: Img, cat: Catalog, photo?: Img | null, found = true, current?: Job): Promise<Identified> {
+  job = current;
   const whole = photo && !found ? await readWhole(photo, cat) : null;
   if (whole?.matches[0]?.sure) return whole;
   const a = await fromCard(card, cat);

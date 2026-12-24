@@ -1,14 +1,14 @@
 import { Catalog, imageUrl, type Card, type Match } from "./catalog";
 import { LocalStore, csvCell, entryId, merge, parseBackup, type Entry } from "./store";
 import { Cloud, readConfig, syncStore } from "./cloud";
-import { CARD_H, CARD_W, cardSize, dHash, hamming, quadWidth, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
+import { CARD_W, cardSize, dHash, focus, hamming, quadWidth, resize, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
 import { engine } from "./engine";
 import { benchmark, scene } from "./bench";
-import { WHOLE, identify, ocrReady, unpack } from "./ocr";
+import { Discarded, WHOLE, identify, ocrReady, unpack, type Job } from "./ocr";
 import { decodePhoto, type Photo } from "./photo";
 
 interface Claude { use(n: "downloads"): Promise<{ save(o: { filename: string; data: Blob }): Promise<unknown> } | null>; use(n: "sample"): Promise<Sample | null> }
-interface Sample { json(p: string, o: { images: Blob[]; modelTier: string }): Promise<unknown>; limits(): Promise<{ images?: boolean }> }
+interface Sample { json(p: string, o: { images: Blob[]; modelTier: string; signal?: AbortSignal }): Promise<unknown>; limits(): Promise<{ images?: boolean }> }
 declare const __BUILD__: string, __VERSION__: string;
 declare global { interface Window { claude?: Claude } }
 
@@ -82,33 +82,45 @@ function guide(w: number, h: number, fill = 0.8): Quad {
 const jpeg = (img: Img, w: number, q: number) => { const s = toCanvas(img), c = el("canvas", { width: w, height: Math.round((w * img.height) / img.width) }); const g = c.getContext("2d")!; g.imageSmoothingQuality = "high"; g.drawImage(s, 0, 0, c.width, c.height); return c.toDataURL("image/jpeg", q); };
 
 /* ---------- Coda di riconoscimento ---------- */
-interface Item { id: number; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void> }
-let items: Item[] = [], seq = 0, busy = false, videoNote = "";
+/** Dati di debug: da dove viene la foto, quanto è grande la carta al suo interno, quanto è costata. */
+interface Meta { from: string; w: number; h: number; card: number; shot?: number; prep: number; focus: number }
+interface Item { id: number; meta: Meta | null; took: number; img: Img | null; photo: Img | null; found: boolean; thumb: string; state: "wait" | "read" | "done" | "added" | "asking"; matches: Match[]; pick: Card | null; sure: boolean; read: string; hint: string; variant: string; cond: string; qty: number; node: HTMLElement; undo?: () => Promise<void>; job: Job; abort?: AbortController }
+let items: Item[] = [], seq = 0, busy = false, videoNote = "", videoStop = false;
 const direct = () => $<HTMLInputElement>("direct").checked;
 
 /** `photo` è la foto intera, solo quando contiene una carta sola. */
-function enqueue(img: Img, photo: Img | null = null, found = true) {
-  const it: Item = { id: ++seq, img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }) };
+function enqueue(img: Img, photo: Img | null = null, found = true, meta: Meta | null = null) {
+  const it: Item = { id: ++seq, meta, took: 0, img, photo, found, thumb: jpeg(img, 300, 0.8), state: "wait", matches: [], pick: null, sure: false, read: "", hint: "", variant: "Normale", cond: "NM", qty: 1, node: el("article", { className: "item" }), job: { off: false } };
   items.unshift(it);
   $("queue").prepend(it.node);
   draw(it);
-  void pump();
+  status(); void pump();
 }
 async function pump() {
   if (busy) return;
   busy = true;
   for (let it; (it = [...items].reverse().find((x) => x.state === "wait")); ) {
-    it.state = "read";
+    const job = it.job;
+    it.state = "read"; it.took = 0;
+    const t0 = performance.now();
     draw(it); status();
     try {
-      const r = await identify(it.img!, cat, it.photo, it.found);
+      const r = await identify(it.img!, cat, it.photo, it.found, job);
+      if (job.off) continue; // scartata mentre si leggeva
+      it.took = performance.now() - t0;
       if (r.flipped) { it.img = rotate180(it.img!); it.thumb = jpeg(it.img, 300, 0.8); }
       it.read = [r.reading.name, r.reading.bottom].join(" ").replace(/\s+/g, " ").trim();
       it.hint = cat.hint(`${r.reading.bottom} ${r.reading.name}`);
       take(it, r.matches);
       it.state = "done";
-      if (it.sure && direct() && items.includes(it)) await confirm(it);
-    } catch (e) { console.error(e); it.state = "done"; it.read = "Lettura non riuscita"; }
+      if (it.sure && direct() && items.includes(it)) {
+        await confirm(it);
+        if (job.off) { await it.undo?.(); continue; } // scartata mentre si salvava
+      }
+    } catch (e) {
+      if (e instanceof Discarded || job.off) continue;
+      console.error(e); it.state = "done"; it.read = "Lettura non riuscita";
+    }
     draw(it);
   }
   busy = false;
@@ -125,18 +137,38 @@ async function confirm(it: Item) {
   it.state = "added"; it.img = it.photo = null;
 }
 function removeItem(it: Item) { items = items.filter((x) => x !== it); it.node.remove(); status(); }
+const waiting = (i: Item) => i.state === "wait" || i.state === "read" || i.state === "asking";
+/** Scarta carte non ancora riconosciute, fermando la lettura. Si può annullare: tornano al loro posto. */
+function discard(list: Item[]) {
+  const before = [...items], redo = list.map((i) => ({ i, state: i.state === "asking" ? ("done" as const) : ("wait" as const) }));
+  for (const i of list) { i.job.off = true; i.abort?.abort(); removeItem(i); }
+  toast(list.length === 1 ? "Carta scartata" : `${list.length} carte scartate`, "Annulla", () => {
+    for (const { i, state } of redo) Object.assign(i, { state, job: { off: false }, sure: false });
+    const known = new Set(before);
+    items = [...items.filter((i) => !known.has(i)), ...before.filter((i) => items.includes(i) || list.includes(i))];
+    for (const { i } of redo) draw(i);
+    $("queue").replaceChildren(...items.map((i) => i.node));
+    status(); void pump();
+  });
+}
 function status() {
   const w = items.filter((i) => i.state === "wait" || i.state === "read").length, open = items.filter((i) => i.state === "done"), ok = open.filter((i) => i.pick), unsure = open.filter((i) => !i.sure);
   $("progress").textContent = videoNote ? videoNote : w ? `Lettura in corso, ${w === 1 ? "resta una carta" : `restano ${w} carte`}` : !items.length ? "Qui compaiono le carte appena inquadrate, con la proposta di riconoscimento da confermare." : open.length ? `${open.length === 1 ? "Una carta" : `${open.length} carte`} da confermare` : "Tutte le carte sono nella raccolta";
-  const a = $("addall"), k = $("askall");
+  const a = $("addall"), k = $("askall"), d = $("dropall"), late = items.filter(waiting);
+  d.hidden = !videoNote && late.length < 2; d.textContent = videoNote ? "Interrompi il video" : `Scarta in attesa (${late.length})`;
   a.hidden = ok.length < 2; a.textContent = `Aggiungi tutte (${ok.length})`;
   k.hidden = !sample || unsure.length < 2; k.textContent = `Chiedi a Claude (${unsure.length})`;
 }
 const select = (opts: [string, string][], v: string, name: string, on: (v: string) => void) => { const s = el("select", { ariaLabel: name, onchange: () => on(s.value) }, ...opts.map(([a, b]) => el("option", { value: a }, b))); s.value = v; return s; };
 
+const secs = (v: number) => (v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1).replace(".", ",")} s`);
+function debugLine(it: Item): string {
+  const m = it.meta!;
+  return [`${m.from} ${m.w} × ${m.h}`, it.found ? `carta larga ${Math.round(m.card)} px` : "bordo non trovato", m.shot ? `scatto ${secs(m.shot)}` : "", `fuoco ${Math.round(m.focus * 100)}%`, `preparazione ${secs(m.prep)}`, it.took ? `lettura ${secs(it.took)}` : ""].filter(Boolean).join(", ");
+}
 function draw(it: Item) {
   const shot = el("img", { className: "shot", src: it.thumb, alt: "Foto scattata" }), b = el("div");
-  if (it.state === "wait" || it.state === "read" || it.state === "asking") b.append(el("p", { className: "state" }, it.state === "wait" ? "In attesa" : it.state === "read" ? "Leggo la carta…" : "Claude guarda la foto…"));
+  if (it.state === "wait" || it.state === "read" || it.state === "asking") b.append(el("p", { className: "state" }, it.state === "wait" ? "In attesa" : it.state === "read" ? "Leggo la carta…" : "Claude guarda la foto…"), el("div", { className: "row", style: "margin-top:8px" }, el("button", { onclick: () => discard([it]) }, "Scarta")));
   else if (it.state === "added") b.append(el("h3", {}, it.pick!.name), el("p", {}, label(it.pick!)), el("p", { className: "state ok" }, `Nella raccolta: ${it.qty} × ${it.variant}`),
     el("div", { className: "row", style: "margin-top:8px" }, el("button", { onclick: () => guard(async () => { await it.undo?.(); it.state = "done"; it.sure = false; draw(it); status(); }) }, "Correggi"), el("button", { onclick: () => removeItem(it) }, "Togli dall'elenco")));
   else {
@@ -154,21 +186,24 @@ function draw(it: Item) {
       el("button", { onclick: () => openFinder((c) => { choose(it, c, true); draw(it); status(); }, p?.name ?? it.matches[0]?.card.name ?? it.hint) }, "Cerca"),
       sample && !it.sure && el("button", { onclick: () => guard(() => ask(it)) }, "Chiedi a Claude"), el("button", { onclick: () => removeItem(it) }, "Scarta")));
   }
+  if (it.meta) b.append(el("p", { className: "small soft debug" }, debugLine(it)));
   it.node.replaceChildren(shot, b);
 }
 
 /** Aiuto facoltativo, solo su clic: Claude legge la foto, ma la carta si cerca sempre nel catalogo locale. */
 async function ask(it: Item) {
   if (!sample || !it.img) return;
-  it.state = "asking"; draw(it);
+  const job = it.job, abort = (it.abort = new AbortController());
+  it.state = "asking"; draw(it); status();
   try {
     const blob = await (await new Promise<Blob>((ok, ko) => toCanvas((it.found ? null : it.photo) ?? it.img!).toBlob((x) => (x ? ok(x) : ko(new Error("immagine"))), "image/jpeg", 0.88)));
-    const r = (await sample.json('Leggi questa carta Pokémon in italiano. Rispondi solo con JSON {"nome": string, "numero": string, "ps": number, "sigla": string, "attacchi": string[]}. "numero" è il numero da collezione stampato in basso, es. "025/165" o "SWSH123"; "sigla" è il codice dell\'espansione vicino al numero, se c\'è. Usa "" per ciò che non si legge, non indovinare.', { images: [blob], modelTier: "default" })) as Record<string, unknown>;
+    const r = (await sample.json('Leggi questa carta Pokémon in italiano. Rispondi solo con JSON {"nome": string, "numero": string, "ps": number, "sigla": string, "attacchi": string[]}. "numero" è il numero da collezione stampato in basso, es. "025/165" o "SWSH123"; "sigla" è il codice dell\'espansione vicino al numero, se c\'è. Usa "" per ciò che non si legge, non indovinare.', { images: [blob], modelTier: "default", signal: abort.signal })) as Record<string, unknown>;
+    if (job.off) return;
     const s = (k: string) => (typeof r?.[k] === "string" || typeof r?.[k] === "number" ? String(r[k]) : "");
     const m = cat.identify({ name: `${s("nome")} ${s("ps")}`, bottom: `${s("sigla")} ${s("numero")}`, body: Array.isArray(r?.attacchi) ? r.attacchi.join(" ") : "" });
     if (m.length) take(it, m); else toast("Neanche Claude ha trovato la carta");
     it.read = `${s("nome")} ${s("numero")}`.trim();
-  } finally { it.state = "done"; draw(it); status(); }
+  } catch (e) { if (!job.off) throw e; } finally { if (!job.off) { it.state = "done"; draw(it); status(); } }
 }
 
 /**
@@ -182,7 +217,12 @@ async function cut(src: CanvasImageSource, w: number, h: number, quads: Quad[], 
   return out;
 }
 
+/** Fuoco misurato sempre alla stessa scala. */
+const sharp = (card: Img) => focus(card.width > CARD_W ? resize(card, CARD_W) : card);
+
 /* ---------- Fotocamera ---------- */
+/** Soglie tarate su foto vere sfocate apposta: sotto BLURRY il numero in basso non si legge più. */
+const CRISP = 0.74, POOR = 0.5, BLURRY = 0.58;
 /** Scatto vero dal sensore. Il flusso video dei browser è molto meno definito della foto. */
 interface StillCamera { takePhoto(o?: Record<string, unknown>): Promise<Blob>; getPhotoCapabilities(): Promise<{ imageWidth?: { max: number }; imageHeight?: { max: number }; fillLightMode?: string[] }> }
 const Still = (window as unknown as { ImageCapture?: (new (t: MediaStreamTrack) => StillCamera) & { prototype: object } }).ImageCapture;
@@ -214,7 +254,7 @@ async function takeStill(): Promise<Photo | null> {
 const camInfo = (t: string) => { $("caminfo").textContent = t; $("caminfo").hidden = !t; };
 let stream: MediaStream | null = null, loopT = 0;
 const cam = $<HTMLVideoElement>("cam"), over = $<HTMLCanvasElement>("overlay");
-const track = { quad: null as Quad | null, still: 0, last: null as Uint8Array | null, seen: 0 };
+const track = { quad: null as Quad | null, still: 0, last: null as Uint8Array | null, seen: 0, best: 0, fails: 0 };
 
 async function startCam() {
   try {
@@ -232,7 +272,7 @@ async function startCam() {
   await openStill(stream.getVideoTracks()[0]!);
   if (stream !== mine) return;
   camInfo(`Video ${cam.videoWidth} × ${cam.videoHeight}. ${still ? "Lo scatto usa la piena risoluzione del sensore." : "Questo browser non permette lo scatto a piena risoluzione: per il codice piccolo rende meglio Foto."}`);
-  Object.assign(track, { quad: null, still: 0, last: null, seen: 0 });
+  Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, fails: 0 });
   void ocrReady().catch(console.error);
   await engine.open();
   void guard(tick);
@@ -262,42 +302,63 @@ async function tick() {
     if (stream !== mine) return; // chiusa durante il calcolo
     if (q) {
       const move = track.quad ? Math.max(...q.map((p, i) => Math.hypot(p.x - track.quad![i]!.x, p.y - track.quad![i]!.y))) : 99;
-      if (move >= img.width * 0.018 || !track.still) track.still = performance.now(); // da quando è ferma
+      if (move >= img.width * 0.018 || !track.still) { track.still = performance.now(); track.best = 0; } // da quando è ferma
       // Un doppione si conta solo se la carta è sparita per almeno un secondo e mezzo: evita conteggi per un tremolio.
       if (performance.now() - track.seen > 1500) track.last = null;
       track.seen = performance.now();
       const h = dHash(warp(img, q, 126, 176)), same = !!track.last && hamming(track.last, h) < 16;
       hint(same ? "Presa. Passa alla prossima" : auto ? "Tienila ferma" : "Carta trovata: scatta");
       paint(q, img.width, img.height, same);
-      if (auto && !same && performance.now() - track.still > 450) { track.last = h; await shoot(); }
+      const held = performance.now() - track.still;
+      if (auto && !same && held > 350 && (await inFocus(q, img.width, held))) {
+        track.last = h;
+        if (!(await shoot(true))) { track.last = null; track.still = 0; track.fails++; }
+        else track.fails = 0;
+      }
     } else { track.still = 0; hint("Inquadra una carta nel riquadro"); paint(null, img.width, img.height, false); }
     track.quad = q;
   }
   if (stream === mine) loopT = window.setTimeout(() => void guard(tick), 90);
 }
-async function shoot() {
+/** Prima di scattare aspetta che la fotocamera abbia messo a fuoco: nitida, o al meglio che riesce dopo un po'. */
+async function inFocus(q: Quad, width: number, held: number): Promise<boolean> {
+  const m = grab(cam, cam.videoWidth, cam.videoHeight, 1400), f = focus(await engine.warp(m, scaleQuad(q, m.width / width), 496, 693));
+  const peak = f >= track.best * 0.95;
+  track.best = Math.max(track.best, f);
+  if (f >= CRISP && peak) return true;
+  if (held > 2000 && f >= POOR && peak) return true;
+  hint(held > 2500 || track.fails > 1 ? "Non è a fuoco: allontanala un po' o cerca più luce" : "Metto a fuoco…");
+  return false;
+}
+/** Con `auto`, uno scatto sfocato si scarta subito e non entra in coda. Dice se la foto è stata tenuta. */
+async function shoot(auto = false): Promise<boolean> {
   const w = cam.videoWidth, h = cam.videoHeight, frame = el("canvas", { width: w, height: h });
   frame.getContext("2d")!.drawImage(cam, 0, 0);
   const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
   if (still && stillFails < 2) hint("Scatto, tienila ferma");
   const look = async (src: CanvasImageSource, w: number, h: number, side: number) => { const small = grab(src, w, h, side), q = await biggest(small); return { q, width: small.width }; };
-  const a = await look(frame, w, h, 420), photo = await takeStill();
+  const t0 = performance.now(), a = await look(frame, w, h, 420), t1 = performance.now(), photo = await takeStill(), shot = photo ? performance.now() - t1 : 0;
   let src: CanvasImageSource = frame, sw = w, sh = h, at = a;
   if (photo) {
     const b = await look(photo.source, photo.width, photo.height, 900);
     let good = !!b.q || !a.q;
     // Se lo scatto è uscito mosso o fuori fuoco, meglio il fotogramma che era già nitido.
     if (a.q && b.q) {
-      const same = async (s: CanvasImageSource, w: number, h: number, l: { q: Quad | null; width: number }) => { const m = grab(s, w, h, Math.min(Math.max(w, h), 2000)); return sharpness(await engine.warp(m, scaleQuad(l.q!, m.width / l.width), CARD_W, CARD_H)); };
-      good = (await same(photo.source, photo.width, photo.height, b)) > 0.3 * (await same(frame, w, h, a));
+      const [fp, ff] = [sharp((await cut(photo.source, photo.width, photo.height, [b.q], b.width))[0]!), sharp((await cut(frame, w, h, [a.q], a.width))[0]!)];
+      good = fp >= BLURRY || fp >= ff;
     }
     if (good) { src = photo.source; sw = photo.width; sh = photo.height; at = b; }
     camInfo(`Foto ${photo.width} × ${photo.height}${good ? "" : ", sfocata: uso il video"}. Video ${w} × ${h}.`);
   }
   const card = at.q ? (await cut(src, sw, sh, [at.q], at.width))[0]! : (await cut(src, sw, sh, [guide(sw, sh)], sw))[0]!;
-  enqueue(card, forReading(src, sw, sh), !!at.q);
+  const f0 = sharp(card);
+  if (auto && f0 < BLURRY) { photo?.close(); hint("Sfocata, riprovo"); return false; }
+  const whole = forReading(src, sw, sh);
+  enqueue(card, whole, !!at.q, { from: src === frame ? "Fotogramma" : "Scatto", w: sw, h: sh, card: at.q ? (quadWidth(at.q) * sw) / at.width : 0, shot, prep: performance.now() - t0 - shot, focus: f0 });
+  if (f0 < BLURRY) toast("Foto sfocata: se non la riconosce, rifalla un po' più da lontano");
   photo?.close();
   try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
+  return true;
 }
 
 /** Foto intera a una misura adatta alla lettura del testo piccolo. */
@@ -308,13 +369,15 @@ async function photos(files: File[]) {
   await engine.open();
   let n = 0;
   for (const f of files) {
+    const t0 = performance.now();
     let im: Awaited<ReturnType<typeof decodePhoto>>;
     try { im = await decodePhoto(f); } catch (e) { console.error(e); toast(`${f.name}: ${e instanceof Error ? e.message : String(e)}`); continue; }
     const small = grab(im.source, im.width, im.height, 900);
     const found = await engine.detect(small), whole = found.length < 2 ? forReading(im.source, im.width, im.height) : null;
     const cards = await cut(im.source, im.width, im.height, found.length ? found.map((c) => c.quad) : [guide(small.width, small.height, Math.abs(im.width / im.height - 63 / 88) < 0.06 ? 1 : 0.92)], small.width);
     im.close();
-    for (const c of cards) enqueue(c, whole, found.length > 0);
+    const prep = performance.now() - t0;
+    cards.forEach((c, n) => enqueue(c, whole, found.length > 0, { from: "Foto", w: im.width, h: im.height, card: found[n] ? (quadWidth(found[n].quad) * im.width) / small.width : 0, prep, focus: sharp(c) }));
     n += Math.max(1, found.length);
     await new Promise((r) => setTimeout(r));
   }
@@ -328,9 +391,10 @@ async function videoFile(f: File) {
     await new Promise<void>((ok, ko) => { v.onloadeddata = () => ok(); v.onerror = () => ko(new Error("formato video non leggibile dal browser")); v.src = url; });
     if (!Number.isFinite(v.duration)) { v.currentTime = 1e7; await new Promise((r) => (v.onseeked = r)); }
     const dur = v.duration, step = Math.max(0.25, dur / 1200);
-    let best: { img: Img; s: number; h: Uint8Array; n: number } | null = null, gap = 0, n = 0;
-    const flush = () => { if (best && best.n >= 2) { enqueue(best.img); n++; } best = null; };
-    for (let t = 0.05; t < dur; t += step) {
+    let best: { img: Img; s: number; h: Uint8Array; n: number; card: number } | null = null, gap = 0, n = 0;
+    const flush = () => { if (best && best.n >= 2) { const b: { img: Img; card: number } = best; enqueue(b.img, null, true, { from: "Video", w: v.videoWidth, h: v.videoHeight, card: b.card, prep: 0, focus: sharp(b.img) }); n++; } best = null; };
+    videoStop = false;
+    for (let t = 0.05; t < dur && !videoStop; t += step) {
       v.currentTime = t;
       await new Promise((r) => (v.onseeked = r));
       videoNote = `Analisi del video ${Math.round((t / dur) * 100)}%, carte trovate: ${n + (best ? 1 : 0)}`;
@@ -341,8 +405,9 @@ async function videoFile(f: File) {
       const mini = warp(small, q, 126, 176), h = dHash(mini);
       if (best && hamming((best as { h: Uint8Array }).h, h) >= 24) flush();
       const full = grab(v, v.videoWidth, v.videoHeight, 2600), img = await engine.warp(full, scaleQuad(q, full.width / small.width)), s = sharpness(img);
-      const b = best as { img: Img; s: number; h: Uint8Array; n: number } | null;
-      best = !b ? { img, s, h, n: 1 } : s > b.s ? { img, s, h, n: b.n + 1 } : { ...b, n: b.n + 1 };
+      const b = best as { img: Img; s: number; h: Uint8Array; n: number; card: number } | null;
+      const card = (quadWidth(q) * v.videoWidth) / small.width;
+      best = !b ? { img, s, h, n: 1, card } : s > b.s ? { img, s, h, n: b.n + 1, card } : { ...b, n: b.n + 1 };
     }
     flush();
     toast(n ? `Dal video: ${n === 1 ? "una carta" : `${n} carte`}` : "Nessuna carta trovata: inquadrale una alla volta, ferme per un secondo");
@@ -606,11 +671,12 @@ async function boot() {
   $("catinfo").textContent = `${cat.cards.length.toLocaleString("it")} carte in ${cat.sets.length} espansioni, aggiornato al ${cat.date.split("-").reverse().join("/")}. ${it.length} espansioni hanno i nomi in italiano; per le altre, soprattutto dal 1999 al 2011, il nome è in inglese.`;
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) b.onclick = () => tab(b.dataset.tab!);
   for (const b of document.querySelectorAll<HTMLElement>("[data-close]")) b.onclick = () => b.closest("dialog")!.close();
-  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("shoot").onclick = () => void guard(shoot);
+  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("shoot").onclick = () => void guard(() => shoot());
   $("manual").onclick = () => openFinder(openDetail);
   files("photo", photos); files("video", (f) => videoFile(f[0]!)); files("imp", (f) => restore(f[0]!));
   $("addall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && x.pick)) { await confirm(i); draw(i); } status(); });
-  $("askall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && !x.sure)) await ask(i); });
+  $("askall").onclick = () => guard(async () => { for (const i of items.filter((x) => x.state === "done" && !x.sure)) if (items.includes(i)) await ask(i); });
+  $("dropall").onclick = () => { if (videoNote) videoStop = true; else discard(items.filter(waiting)); };
   for (const i of ["q", "fset", "ftype", "frar", "sort"]) $(i).oninput = () => { shown = 120; refresh(); };
   $("more").onclick = () => { shown += 120; refresh(); };
   for (const i of ["qs", "onlymine", "onlymissing"]) $(i).oninput = drawSets;

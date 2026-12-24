@@ -76,6 +76,7 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 .item .shot{width:104px;border-radius:5px;display:block;aspect-ratio:63/88;object-fit:cover;background:var(--pocket)}
 .item h3{font-size:18px;line-height:1.25}
 .alts{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 6px;margin:8px 0}
+.debug{margin-top:8px;font-variant-numeric:tabular-nums}
 .alts{align-items:flex-start}.alts button{flex:none;width:80px;padding:3px;display:block;min-height:0;font-size:12px;line-height:1.2;text-align:center;border-radius:6px}
 .alts button[aria-pressed=true]{outline:3px solid var(--red)}
 .state{font-weight:500}.state.ok{color:var(--ok)}.state.warn{color:var(--red)}
@@ -106,7 +107,7 @@ nav{position:fixed;inset:auto 0 0;z-index:5;background:var(--sun);color:var(--on
 <label class="opt" style="margin-top:0"><input type="checkbox" id="direct" checked><span>Aggiungi subito le carte riconosciute con certezza</span></label>
 </div>
 <div>
-<div class="row"><h2 style="flex:1 1 200px">Carte scansionate</h2><button id="askall" hidden></button><button id="addall" class="main" hidden></button></div>
+<div class="row"><h2 style="flex:1 1 200px">Carte scansionate</h2><button id="dropall" hidden></button><button id="askall" hidden></button><button id="addall" class="main" hidden></button></div>
 <p id="progress" class="soft" role="status" style="margin-top:6px"></p>
 <div id="queue"></div>
 </div>

@@ -11,11 +11,14 @@
 ## Requisiti di sistema
 - **SR-010** (UR-001) Rilevare e raddrizzare una o più carte in un'immagine.
 - **SR-013** (UR-001) Con la fotocamera, usare lo scatto dal sensore a piena risoluzione dove il browser lo permette; se fallisce o esce mosso, usare il fotogramma video. Mostrare la risoluzione effettiva.
+- **SR-014** (UR-001) Scattare da sola solo con carta ferma e a fuoco; scartare subito e ripetere uno scatto sfocato.
+- **SR-015** (UR-001) Mostrare per ogni carta, a scopo di debug, risoluzione, fuoco e tempi.
 - **SR-011** (UR-001) Usare WebGPU per bordi, correzione delle ombre e raddrizzamento solo se, misurata sul dispositivo, è più veloce della CPU e dà lo stesso risultato; altrimenti CPU.
 - **SR-012** (UR-001) Benchmark eseguibile dall'app, con risultati copiabili.
 - **SR-020** (UR-002) Leggere nome e numero in locale e abbinarli al catalogo incorporato.
 - **SR-021** (UR-002) Aggiungere da sola una carta solo se numero e totale concordano, insieme al nome o alla sigla dell'espansione, e non ci sono rivali.
 - **SR-022** (UR-002) Proporre solo carte sostenute da indizi indipendenti concordi. Se è chiaro solo il nome, mostrarne le stampe senza preselezione; altrimenti dichiarare la carta non riconosciuta.
+- **SR-023** (UR-002) Permettere di scartare, una per una o tutte insieme, le carte in attesa o in lettura; la lettura si ferma e lo scarto è annullabile.
 - **SR-030** (UR-003) Persistenza dietro l'interfaccia `Store`, sostituibile senza toccare il resto.
 - **SR-031** (UR-003) Backup, ripristino annullabile ed esportazione CSV.
 - **SR-050** (UR-006) Salvare sempre prima in locale; sincronizzare con Supabase quando ci sono accesso e rete. Senza account l'app resta completa.
@@ -27,7 +30,7 @@
 | Sistema | Sottosistema | Contenuto |
 |---|---|---|
 | SR-010 | SSR-101 … SSR-107 | rilevamento, più carte, fondo vuoto, omografia, inviluppo, impronta, rotazione |
-| SR-010 | SSR-109 … SSR-112 | media mobile veloce, regioni connesse, bordo esterno e non riquadro del disegno |
+| SR-010 | SSR-109 … SSR-113 | media mobile veloce, regioni connesse, bordo esterno e non riquadro del disegno |
 | SR-011, SR-012 | nessun test unitario | provati nel browser con adattatore WebGPU software, con GPU forzata e senza WebGPU |
 | SR-010 | SSR-108 | riconoscimento del formato vero delle foto |
 | SR-020 | SSR-201 … SSR-205, SSR-210, SSR-211, SSR-217 | numeri, somiglianza, abbinamento, recupero della barra, ricerca |
