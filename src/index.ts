@@ -1,7 +1,7 @@
 import { Catalog, imageUrl, type Card, type Match } from "./catalog";
 import { LocalStore, csvCell, entryId, merge, parseBackup, type Entry } from "./store";
 import { Cloud, readConfig, syncStore } from "./cloud";
-import { CARD_W, cardSize, dHash, focus, hamming, quadWidth, resize, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
+import { cardSize, dHash, focus, hamming, quadWidth, resize, rotate180, sharpness, warp, type Img, type Quad } from "./vision";
 import { engine } from "./engine";
 import { benchmark, scene } from "./bench";
 import { Discarded, WHOLE, identify, ocrReady, unpack, type Job } from "./ocr";
@@ -122,6 +122,8 @@ async function pump() {
       console.error(e); it.state = "done"; it.read = "Lettura non riuscita";
     }
     draw(it);
+    const added = (it as Item).state === "added";
+    if (stream) outcome(added ? `${it.pick!.name} aggiunta` : it.pick ? `${it.pick.name}: da confermare` : it.matches.length ? `${it.matches[0]!.card.name}: scegli quale` : "Non riconosciuta", added);
   }
   busy = false;
   status();
@@ -217,12 +219,20 @@ async function cut(src: CanvasImageSource, w: number, h: number, quads: Quad[], 
   return out;
 }
 
-/** Fuoco misurato sempre alla stessa scala. */
-const sharp = (card: Img) => focus(card.width > CARD_W ? resize(card, CARD_W) : card);
+/** Fuoco misurato sempre alla stessa scala, prima e dopo lo scatto: altrimenti le soglie non sono confrontabili. */
+const FOCUS_W = 496;
+const sharp = (card: Img) => focus(resize(card, FOCUS_W));
 
 /* ---------- Fotocamera ---------- */
-/** Soglie tarate su foto vere sfocate apposta: sotto BLURRY il numero in basso non si legge più. */
-const CRISP = 0.74, POOR = 0.5, BLURRY = 0.58;
+/** Tarate su foto vere sfocate apposta: sopra CRISP si scatta subito, sotto BLURRY il numero in basso di solito non si legge. */
+const CRISP = 0.74, BLURRY = 0.6, POOR = 0.5;
+/** Esito dell'ultima carta, mostrato sopra l'inquadratura: la coda sul telefono è fuori schermo. */
+let outcomeT = 0;
+function outcome(t: string, ok = false) {
+  const o = $("outcome");
+  o.textContent = t; o.className = ok ? "ok" : ""; o.hidden = !t || !stream;
+  clearTimeout(outcomeT); outcomeT = window.setTimeout(() => (o.hidden = true), 5000);
+}
 /** Scatto vero dal sensore. Il flusso video dei browser è molto meno definito della foto. */
 interface StillCamera { takePhoto(o?: Record<string, unknown>): Promise<Blob>; getPhotoCapabilities(): Promise<{ imageWidth?: { max: number }; imageHeight?: { max: number }; fillLightMode?: string[] }> }
 const Still = (window as unknown as { ImageCapture?: (new (t: MediaStreamTrack) => StillCamera) & { prototype: object } }).ImageCapture;
@@ -254,7 +264,7 @@ async function takeStill(): Promise<Photo | null> {
 const camInfo = (t: string) => { $("caminfo").textContent = t; $("caminfo").hidden = !t; };
 let stream: MediaStream | null = null, loopT = 0;
 const cam = $<HTMLVideoElement>("cam"), over = $<HTMLCanvasElement>("overlay");
-const track = { quad: null as Quad | null, still: 0, last: null as Uint8Array | null, seen: 0, best: 0, fails: 0 };
+const track = { quad: null as Quad | null, still: 0, last: null as Uint8Array | null, seen: 0, best: 0, spare: null as { focus: number; keep: () => void } | null };
 
 async function startCam() {
   try {
@@ -272,17 +282,17 @@ async function startCam() {
   await openStill(stream.getVideoTracks()[0]!);
   if (stream !== mine) return;
   camInfo(`Video ${cam.videoWidth} × ${cam.videoHeight}. ${still ? "Lo scatto usa la piena risoluzione del sensore." : "Questo browser non permette lo scatto a piena risoluzione: per il codice piccolo rende meglio Foto."}`);
-  Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, fails: 0 });
+  Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
   void ocrReady().catch(console.error);
   await engine.open();
-  void guard(tick);
+  void loop();
 }
 function stopCam() {
   clearTimeout(loopT);
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; still = null; cam.srcObject = null;
   camInfo("");
-  cam.hidden = over.hidden = $("live").hidden = $("hint").hidden = true;
+  cam.hidden = over.hidden = $("live").hidden = $("hint").hidden = $("outcome").hidden = true;
   $("idle").hidden = false;
 }
 const hint = (t: string) => { if ($("hint").textContent !== t) $("hint").textContent = t; };
@@ -304,7 +314,7 @@ async function tick() {
       const move = track.quad ? Math.max(...q.map((p, i) => Math.hypot(p.x - track.quad![i]!.x, p.y - track.quad![i]!.y))) : 99;
       if (move >= img.width * 0.018 || !track.still) { track.still = performance.now(); track.best = 0; } // da quando è ferma
       // Un doppione si conta solo se la carta è sparita per almeno un secondo e mezzo: evita conteggi per un tremolio.
-      if (performance.now() - track.seen > 1500) track.last = null;
+      if (performance.now() - track.seen > 1500) track.last = track.spare = null;
       track.seen = performance.now();
       const h = dHash(warp(img, q, 126, 176)), same = !!track.last && hamming(track.last, h) < 16;
       hint(same ? "Presa. Passa alla prossima" : auto ? "Tienila ferma" : "Carta trovata: scatta");
@@ -312,29 +322,32 @@ async function tick() {
       const held = performance.now() - track.still;
       if (auto && !same && held > 350 && (await inFocus(q, img.width, held))) {
         track.last = h;
-        if (!(await shoot(true))) { track.last = null; track.still = 0; track.fails++; }
-        else track.fails = 0;
+        if (!(await shoot(true))) { track.last = null; track.still = 0; }
       }
     } else { track.still = 0; hint("Inquadra una carta nel riquadro"); paint(null, img.width, img.height, false); }
     track.quad = q;
   }
-  if (stream === mine) loopT = window.setTimeout(() => void guard(tick), 90);
+}
+/** Un errore in un fotogramma non deve fermare la fotocamera. */
+async function loop() {
+  const mine = stream;
+  await guard(tick);
+  if (stream === mine && mine) loopT = window.setTimeout(() => void loop(), 90);
 }
 /** Prima di scattare aspetta che la fotocamera abbia messo a fuoco: nitida, o al meglio che riesce dopo un po'. */
 async function inFocus(q: Quad, width: number, held: number): Promise<boolean> {
-  const m = grab(cam, cam.videoWidth, cam.videoHeight, 1400), f = focus(await engine.warp(m, scaleQuad(q, m.width / width), 496, 693));
+  const m = grab(cam, cam.videoWidth, cam.videoHeight, 1400), f = focus(await engine.warp(m, scaleQuad(q, m.width / width), FOCUS_W, 693));
   const peak = f >= track.best * 0.95;
   track.best = Math.max(track.best, f);
   if (f >= CRISP && peak) return true;
   if (held > 2000 && f >= POOR && peak) return true;
-  hint(held > 2500 || track.fails > 1 ? "Non è a fuoco: allontanala un po' o cerca più luce" : "Metto a fuoco…");
+  hint(held > 2500 || track.spare ? "Non è a fuoco: allontanala un po' o cerca più luce" : "Metto a fuoco…");
   return false;
 }
 /** Con `auto`, uno scatto sfocato si scarta subito e non entra in coda. Dice se la foto è stata tenuta. */
 async function shoot(auto = false): Promise<boolean> {
   const w = cam.videoWidth, h = cam.videoHeight, frame = el("canvas", { width: w, height: h });
   frame.getContext("2d")!.drawImage(cam, 0, 0);
-  const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
   if (still && stillFails < 2) hint("Scatto, tienila ferma");
   const look = async (src: CanvasImageSource, w: number, h: number, side: number) => { const small = grab(src, w, h, side), q = await biggest(small); return { q, width: small.width }; };
   const t0 = performance.now(), a = await look(frame, w, h, 420), t1 = performance.now(), photo = await takeStill(), shot = photo ? performance.now() - t1 : 0;
@@ -351,13 +364,26 @@ async function shoot(auto = false): Promise<boolean> {
     camInfo(`Foto ${photo.width} × ${photo.height}${good ? "" : ", sfocata: uso il video"}. Video ${w} × ${h}.`);
   }
   const card = at.q ? (await cut(src, sw, sh, [at.q], at.width))[0]! : (await cut(src, sw, sh, [guide(sw, sh)], sw))[0]!;
-  const f0 = sharp(card);
-  if (auto && f0 < BLURRY) { photo?.close(); hint("Sfocata, riprovo"); return false; }
-  const whole = forReading(src, sw, sh);
-  enqueue(card, whole, !!at.q, { from: src === frame ? "Fotogramma" : "Scatto", w: sw, h: sh, card: at.q ? (quadWidth(at.q) * sw) / at.width : 0, shot, prep: performance.now() - t0 - shot, focus: f0 });
-  if (f0 < BLURRY) toast("Foto sfocata: se non la riconosce, rifalla un po' più da lontano");
+  const f0 = sharp(card), whole = forReading(src, sw, sh);
+  const meta: Meta = { from: src === frame ? "Fotogramma" : "Scatto", w: sw, h: sh, card: at.q ? (quadWidth(at.q) * sw) / at.width : 0, shot, prep: performance.now() - t0 - shot, focus: f0 };
   photo?.close();
-  try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
+  const keep = () => {
+    enqueue(card, whole, !!at.q, meta);
+    // Lampo e vibrazione solo quando la carta entra davvero in coda.
+    const f = $("flash"); f.classList.remove("on"); void f.offsetWidth; f.classList.add("on");
+    try { navigator.vibrate?.(40); } catch { /* non disponibile */ }
+    outcome("Presa, la leggo…");
+  };
+  const spare = track.spare;
+  track.spare = null;
+  if (auto && f0 < BLURRY && !spare) {
+    // Un solo secondo tentativo: poi si tiene comunque la migliore delle due, e decide la lettura.
+    track.spare = { focus: f0, keep };
+    outcome(`Sfocata (${Math.round(f0 * 100)}%), riprovo`);
+    return false;
+  }
+  if (auto && spare && spare.focus > f0) spare.keep(); else keep();
+  if (!auto && f0 < BLURRY) toast("Foto sfocata: se non la riconosce, rifalla un po' più da lontano");
   return true;
 }
 

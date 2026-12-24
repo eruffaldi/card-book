@@ -11,7 +11,7 @@
 ## Requisiti di sistema
 - **SR-010** (UR-001) Rilevare e raddrizzare una o più carte in un'immagine.
 - **SR-013** (UR-001) Con la fotocamera, usare lo scatto dal sensore a piena risoluzione dove il browser lo permette; se fallisce o esce mosso, usare il fotogramma video. Mostrare la risoluzione effettiva.
-- **SR-014** (UR-001) Scattare da sola solo con carta ferma e a fuoco; scartare subito e ripetere uno scatto sfocato.
+- **SR-014** (UR-001) Scattare da sola solo con carta ferma e a fuoco; ripetere una volta uno scatto sfocato, poi tenere il migliore dei due. Segnalare con lampo ed esito a schermo solo le carte entrate in coda.
 - **SR-015** (UR-001) Mostrare per ogni carta, a scopo di debug, risoluzione, fuoco e tempi.
 - **SR-011** (UR-001) Usare WebGPU per bordi, correzione delle ombre e raddrizzamento solo se, misurata sul dispositivo, è più veloce della CPU e dà lo stesso risultato; altrimenti CPU.
 - **SR-012** (UR-001) Benchmark eseguibile dall'app, con risultati copiabili.
