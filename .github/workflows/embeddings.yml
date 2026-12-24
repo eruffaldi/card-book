@@ -37,7 +37,7 @@ jobs:
       - name: Model
         run: |
           mkdir -p work/models
-          for f in model model_quantized model_fp16 model_q4 model_q4f16; do
+          for f in model model_quantized; do
             [ -s work/models/$f.onnx ] || curl -fsSL --retry 3 -o work/models/$f.onnx "https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/$f.onnx"
           done
           ls -l work/models
@@ -65,4 +65,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view embeddings >/dev/null 2>&1 || gh release create embeddings --latest=false --title "Visual index" --notes "DINOv2-small vectors of the catalogue cards, built by the Embeddings workflow. Contains no images."
-          gh release upload embeddings work/out/embeddings.bin work/out/embeddings.json work/out/report.md --clobber
+          cp work/models/model_quantized.onnx work/out/dinov2-small-int8.onnx
+          gh release upload embeddings work/out/{embeddings.bin,embeddings.json,projection.bin,report.md,missing.txt,dinov2-small-int8.onnx} --clobber

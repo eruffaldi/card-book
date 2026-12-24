@@ -1,7 +1,7 @@
 """Builds the visual index of the card catalogue: one DINOv2-small vector per card.
 
-Steps: download the official images (once, slowly, into a cache), embed them, measure how well
-simulated photos find their card, and write the index. The images themselves are never published.
+Steps: download the official images (once, slowly, into a cache), choose the method that best finds
+a card from a simulated photo, and write the index. The images themselves are never published.
 
 Usage: python embeddings/extract.py --models DIR --images DIR --out DIR [--limit N] [--offline]
 """
@@ -101,9 +101,26 @@ def load(path):
     return Image.alpha_composite(bg, im).convert("RGB")
 
 
+VIEWS = {"card": (0, 0, 1, 1), "art": (0.07, 0.09, 0.93, 0.52)}  # left, top, right, bottom
+
+
+def levels(im):
+    """Stretches each channel between its 2nd and 98th percentile, to cancel dim or coloured light."""
+    a = np.asarray(im, np.float32)
+    lo, hi = np.percentile(a, (2, 98), axis=(0, 1))
+    return Image.fromarray(((a - lo) / np.maximum(hi - lo, 24) * 255).clip(0, 255).astype(np.uint8))
+
+
+def prepare(im, view, norm):
+    """One view of the card squeezed to 224 x 224: the app must do exactly the same."""
+    x0, y0, x1, y1 = VIEWS[view]
+    w, h = im.size
+    im = im.crop((round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h))).resize((SIDE, SIDE), Image.Resampling.BILINEAR)
+    return levels(im) if norm else im
+
+
 def tensor(images):
-    """The whole card squeezed to 224 x 224: the app must do exactly the same."""
-    a = np.stack([np.asarray(i.resize((SIDE, SIDE), Image.Resampling.BILINEAR), np.float32) for i in images]) / 255
+    a = np.stack([np.asarray(i, np.float32) for i in images]) / 255
     return ((a - MEAN) / STD).transpose(0, 3, 1, 2)
 
 
@@ -120,38 +137,60 @@ class Model:
 
     def __call__(self, images):
         h = self.sess.run([self.output], {self.input: tensor(images).astype(self.dtype)})[0].astype(np.float32)
-        return unit(h[:, 0]), unit(h[:, 1:].mean(1))  # CLS token, mean of the patches
+        return unit(h[:, 0])  # CLS token
 
 
-def photo(im, rng):
-    """A plausible phone photo of a card, after the app has straightened it."""
+def photo(im, rng, hard):
+    """A plausible phone photo of a card, after the app has straightened it. `hard` adds glare, shadow, dim light and strong blur."""
     w, h = im.size
-    j = lambda s: rng.uniform(-0.025, 0.025) * s
+    e = 0.025 if hard else 0.012
+    j = lambda s: rng.uniform(-e, e) * s
     big = im.resize((w * 2, h * 2), Image.Resampling.BICUBIC)
     W, H = big.size
     im = big.transform((w, h), Image.Transform.QUAD, (j(W), j(H), j(W), H + j(H), W + j(W), H + j(H), W + j(W), j(H)), Image.Resampling.BILINEAR, fillcolor=(90, 65, 45))
-    im = ImageEnhance.Brightness(im).enhance(rng.uniform(0.45, 1.25))
+    im = ImageEnhance.Brightness(im).enhance(rng.uniform(0.45, 1.25) if hard else rng.uniform(0.65, 1.1))
     im = ImageEnhance.Contrast(im).enhance(rng.uniform(0.7, 1.15))
     im = ImageEnhance.Color(im).enhance(rng.uniform(0.6, 1.2))
     warm = rng.uniform(-0.15, 0.2)
     r, g, b = im.split()
     im = Image.merge("RGB", (r.point(lambda v: min(255, int(v * (1 + warm)))), g, b.point(lambda v: int(min(255, v * (1 - warm))))))
-    if rng.random() < 0.5:  # glare
+    if hard and rng.random() < 0.6:  # glare
         m, d = Image.new("L", im.size), rng.uniform(0.15, 0.4) * w
         cx, cy = rng.uniform(0, w), rng.uniform(0, h * 0.7)
         ImageDraw.Draw(m).ellipse((cx - d, cy - d * 0.7, cx + d, cy + d * 0.7), fill=rng.randint(120, 230))
         im = Image.composite(Image.new("RGB", im.size, (255, 255, 250)), im, m.filter(ImageFilter.GaussianBlur(d / 3)))
-    if rng.random() < 0.3:  # shadow over one side
+    if hard and rng.random() < 0.4:  # shadow over one side
         m = Image.new("L", im.size)
         x = rng.uniform(0.3, 0.8) * w
         ImageDraw.Draw(m).polygon([(x, 0), (w, 0), (w, h), (x + rng.uniform(-60, 60), h)], fill=rng.randint(80, 170))
         im = Image.composite(Image.new("RGB", im.size), im, m.filter(ImageFilter.GaussianBlur(12)))
-    im = im.filter(ImageFilter.GaussianBlur(rng.uniform(0, 1.6)))
+    im = im.filter(ImageFilter.GaussianBlur(rng.uniform(0, 1.6 if hard else 0.8)))
     a = np.asarray(im).astype(np.int16)
-    a = a + np.random.default_rng(rng.randrange(1 << 30)).normal(0, rng.uniform(1, 9), a.shape)
+    a = a + np.random.default_rng(rng.randrange(1 << 30)).normal(0, rng.uniform(1, 9 if hard else 5), a.shape)
     out = io.BytesIO()
-    Image.fromarray(a.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=rng.randint(55, 92))
+    Image.fromarray(a.clip(0, 255).astype(np.uint8)).save(out, "JPEG", quality=rng.randint(55 if hard else 75, 92))
     return Image.open(out).convert("RGB")
+
+
+class Projection:
+    """Within-class whitening: learns how a photo moves the vector of its card and shrinks those directions."""
+
+    def __init__(self, clean, shots, strength, dim):
+        diff = shots - clean
+        self.shift, self.mean = diff.mean(0), clean.mean(0)
+        cov = np.cov((diff - self.shift).T)
+        val, vec = np.linalg.eigh(cov + strength * np.trace(cov) / len(cov) * np.eye(len(cov)))
+        white = vec @ np.diag(val ** -0.5) @ vec.T
+        z = unit((clean - self.mean) @ white)
+        axes = np.linalg.eigh(z.T @ z)[1][:, ::-1][:, :dim]
+        self.matrix = (white @ axes).astype(np.float32)
+        self.matrix /= np.abs(self.matrix).max()
+
+    def index(self, v):
+        return unit((v - self.mean) @ self.matrix)
+
+    def query(self, v):
+        return unit((v - self.mean - self.shift) @ self.matrix)
 
 
 def quantise(v):
@@ -166,6 +205,7 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--limit", type=int, default=0)
     p.add_argument("--queries", type=int, default=600)
+    p.add_argument("--gallery", type=int, default=5000)
     p.add_argument("--offline", action="store_true")
     a = p.parse_args()
     out, images = Path(a.out), Path(a.images)
@@ -185,67 +225,115 @@ def main():
     have = [c for c in cards if d.file(c).exists()]
     if not have:
         sys.exit("No images")
-    ref = Model(Path(a.models) / "model.onnx")
-    cls, mean, ok, t = [], [], [], time.time()
-    for i in range(0, len(have), 16):
-        batch = []
-        for c in have[i:i + 16]:
-            try:
-                batch.append(load(d.file(c)))
-                ok.append(c)
-            except Exception as e:
-                print("unreadable:", c["id"], e)
-        if batch:
-            x, y = ref(batch)
-            cls.append(x); mean.append(y)
-        if i % 1600 == 0:
-            print("embedded", len(ok), f"{time.time() - t:.0f}s", flush=True)
-    cls, mean = np.concatenate(cls), np.concatenate(mean)
-
-    # Which representation and which model size recognise a photo best?
+    full, small = Model(Path(a.models) / "model.onnx"), Model(Path(a.models) / "model_quantized.onnx")
     rng = random.Random(7)
-    pick = rng.sample(range(len(ok)), min(a.queries, len(ok)))
-    shots = [photo(load(d.file(ok[i])), rng) for i in pick]
-    spaces = {"cls": lambda c, m: c, "cls+mean": lambda c, m: np.concatenate([c, m], 1)}
-    names = np.array([c["name"] for c in ok])
-    results = []
-    for f in sorted(Path(a.models).glob("*.onnx")):
-        try:
-            model, t = Model(f), time.time()
-            q = [model([s]) for s in shots]
-            ms = (time.time() - t) / len(shots) * 1000
-        except Exception as e:
-            print("skipped", f.name, str(e)[:200]); continue
-        qc, qm = np.concatenate([x[0] for x in q]), np.concatenate([x[1] for x in q])
-        for space, fn in spaces.items():
-            base, query = fn(cls, mean), fn(qc, qm)
-            for centred in (False, True):
-                mu = base.mean(0) if centred else 0
-                idx = unit(quantise(unit(base - mu)).astype(np.float32))
-                sim = unit(query - mu) @ idx.T
-                order = np.argsort(-sim, 1)[:, :10]
-                hit = order == np.array(pick)[:, None]
-                top = np.take_along_axis(sim, order, 1)
-                results.append({"model": f.name, "mb": round(f.stat().st_size / 1e6, 1), "space": space, "centred": centred,
-                                "top1": float(hit[:, 0].mean()), "top5": float(hit[:, :5].any(1).mean()), "top10": float(hit.any(1).mean()),
-                                "name1": float((names[order[:, 0]] == names[pick]).mean()), "ms": round(ms, 1),
-                                "sim_right": float(np.median(sim[np.arange(len(pick)), pick])), "sim_top": float(np.median(top[:, 0]))})
-    mu = cls.mean(0)
-    vectors = quantise(unit(cls - mu))
+    rng.shuffle(have)
+    n = min(len(have) // 3, a.queries)
+    asked, train = have[:n], have[n:n + min(4 * n, (len(have) - n) // 2)]
+    trial = have[:max(a.gallery, n + len(train))]
+    settings = [(v, k) for v in VIEWS for k in (False, True)]
+
+    def embed(model, images, what):
+        parts, t = [], time.time()
+        for i in range(0, len(images), 16):
+            parts.append(model(images[i:i + 16]))
+            if i % 3200 == 0:
+                print(what, i, f"{time.time() - t:.0f}s", flush=True)
+        return np.concatenate(parts)
+
+    def score(index, query, truth, names, asked_names):
+        sim = np.concatenate([query[i:i + 200] @ index.T for i in range(0, len(query), 200)])
+        order = np.argsort(-sim, 1)[:, :10]
+        hit = order == truth[:, None]
+        return {"top1": hit[:, 0].mean(), "top5": hit[:, :5].any(1).mean(), "top10": hit.any(1).mean(), "name1": (names[order[:, 0]] == asked_names).mean()}
+
+    # 1. Choose the method on a part of the catalogue. Tuning cards and test cards never overlap.
+    shots = {h: [photo(load(d.file(c)), random.Random(f"{c['id']}{h}"), h) for c in asked] for h in (False, True)}
+    learn = [photo(load(d.file(c)), random.Random(c["id"] + "train"), k % 2 == 0) for k, c in enumerate(train)]
+    clean, moved, query = {}, {}, {}
+    for v, k in settings:
+        name = f"{v}{'+levels' if k else ''}"
+        clean[v, k] = embed(full, [prepare(load(d.file(c)), v, k) for c in trial], name)
+        moved[v, k] = embed(small, [prepare(x, v, k) for x in learn], name + " train")
+        for h in shots:
+            query[v, k, h] = embed(small, [prepare(x, v, k) for x in shots[h]], name + " photos")
+    span = slice(n, n + len(train))
+    names, truth = np.array([c["name"] for c in trial]), np.arange(n)
+    half = n // 2  # first half chooses, second half reports
+    rows = []
+
+    def test(label, parts, strength, dim):
+        x, y = [], {h: [] for h in shots}
+        for v, k in parts:
+            if strength is None:
+                x.append(clean[v, k])
+                for h in shots: y[h].append(query[v, k, h])
+            else:
+                p = Projection(clean[v, k][span], moved[v, k], strength, dim)
+                x.append(p.index(clean[v, k]))
+                for h in shots: y[h].append(p.query(query[v, k, h]))
+        index = unit(quantise(unit(np.concatenate(x, 1))).astype(np.float32))
+        r = {"label": label, "parts": parts, "strength": strength, "dim": dim}
+        for h in shots:
+            q = unit(np.concatenate(y[h], 1))
+            r[h] = [score(index, q[s], truth[s], names, names[:n][s]) for s in (slice(0, half), slice(half, n))]
+        r["choice"] = r[False][0]["top1"] + r[True][0]["top1"]
+        rows.append(r)
+
+    for k in (False, True):
+        tail = ", levels" if k else ""
+        for label, parts in (("card", [("card", k)]), ("art", [("art", k)]), ("card and art", [("card", k), ("art", k)])):
+            test(label + tail, parts, None, 384)
+            for strength in (0.03, 0.3, 1.0):
+                for dim in (128, 384):
+                    test(f"{label}{tail}, whitened {strength}, {dim}", parts, strength, dim)
+    best = max(rows, key=lambda r: r["choice"])
+    print("chosen:", best["label"], flush=True)
+
+    # 2. Full index with the chosen method.
+    ok, parts = have, []
+    projections = []
+    for v, k in best["parts"]:
+        done = {c["id"]: x for c, x in zip(trial, clean[v, k])}
+        rest = [c for c in ok if c["id"] not in done]
+        vec = []
+        for i in range(0, len(rest), 512):
+            vec.append(embed(full, [prepare(load(d.file(c)), v, k) for c in rest[i:i + 512]], f"full {v} {i}"))
+        for c, x in zip(rest, np.concatenate(vec) if vec else []):
+            done[c["id"]] = x
+        x = np.stack([done[c["id"]] for c in ok])
+        if best["strength"] is not None:
+            p = Projection(clean[v, k][span], moved[v, k], best["strength"], best["dim"])
+            projections.append(p)
+            x = p.index(x)
+        parts.append(x)
+    vectors = quantise(unit(np.concatenate(parts, 1)))
+    index = unit(vectors.astype(np.float32))
+    allnames = np.array([c["name"] for c in ok])
+    final = {}
+    for h in shots:
+        q = unit(np.concatenate([(projections[i].query(query[v, k, h]) if projections else query[v, k, h]) for i, (v, k) in enumerate(best["parts"])], 1))
+        final[h] = score(index, q[half:n], truth[half:n], allnames, allnames[half:n])
+
     (out / "embeddings.bin").write_bytes(vectors.tobytes())
-    have_ids = {c["id"] for c in ok}
-    meta = {"v": 1, "model": "onnx-community/dinov2-small", "sha256": hashlib.sha256((Path(a.models) / "model.onnx").read_bytes()).hexdigest(),
-            "date": time.strftime("%Y-%m-%d"), "dim": int(vectors.shape[1]), "count": len(ok), "side": SIDE, "token": "cls",
-            "bytes": hashlib.sha256(vectors.tobytes()).hexdigest(), "mean": [round(float(x), 7) for x in mu], "ids": [c["id"] for c in ok]}
+    with open(out / "projection.bin", "wb") as f:  # per view: mean + shift, then the matrix by rows, float32
+        for p in projections:
+            f.write((p.mean + p.shift).astype("<f4").tobytes()); f.write(p.matrix.astype("<f4").tobytes())
+    model = Path(a.models) / "model_quantized.onnx"
+    meta = {"v": 2, "model": "onnx-community/dinov2-small model_quantized.onnx", "sha256": hashlib.sha256(model.read_bytes()).hexdigest(),
+            "date": time.strftime("%Y-%m-%d"), "count": len(ok), "dim": int(vectors.shape[1]), "side": SIDE, "method": best["label"],
+            "views": [{"box": VIEWS[v], "levels": k} for v, k in best["parts"]], "projection": [384, best["dim"]] if projections else None,
+            "ids": [c["id"] for c in ok]}
     (out / "embeddings.json").write_text(json.dumps(meta, separators=(",", ":")))
-    np.savez_compressed(out / "raw.npz", cls=cls.astype(np.float16), mean=mean.astype(np.float16), ids=np.array(meta["ids"]))
-    (out / "missing.txt").write_text("\n".join(c["id"] for c in cards if c["id"] not in have_ids))
-    lines = [f"## Visual index: {len(ok)} of {len(cards)} cards", "", f"`{vectors.nbytes / 1e6:.1f} MB`, {vectors.shape[1]} values per card. Images: {d.stats}", "",
-             f"{len(shots)} simulated photos (tilt, light, glare, shadow, blur, noise):", "",
-             "| Model | MB | Vector | Centred | Exact card first | In first 5 | In first 10 | Right name first | ms (CPU) |", "|---|---|---|---|---|---|---|---|---|"]
-    lines += [f"| {r['model']} | {r['mb']} | {r['space']} | {'yes' if r['centred'] else 'no'} | {r['top1']:.1%} | {r['top5']:.1%} | {r['top10']:.1%} | {r['name1']:.1%} | {r['ms']} |" for r in results]
+    got = {c["id"] for c in ok}
+    (out / "missing.txt").write_text("\n".join(c["id"] for c in cards if c["id"] not in got))
+    pct = lambda r: f"{r['top1']:.1%} | {r['top5']:.1%} | {r['top10']:.1%} | {r['name1']:.1%}"
+    lines = [f"## Visual index: {len(ok)} of {len(cards)} cards", "", f"Method: **{best['label']}**. {vectors.nbytes / 1e6:.1f} MB, {vectors.shape[1]} values per card. Images: {d.stats}", "",
+             f"Simulated photos of {n - half} cards never used for tuning, searched in the full catalogue:", "", "| Photos | Exact card first | In first 5 | In first 10 | Right name first |", "|---|---|---|---|---|",
+             f"| Ordinary | {pct(final[False])} |", f"| Hard (glare, shadow, dim, blur) | {pct(final[True])} |", "",
+             f"Methods compared on {len(trial)} cards:", "", "| Method | Ordinary: first | first 5 | first 10 | name | Hard: first | first 5 | first 10 | name |", "|---|---|---|---|---|---|---|---|---|"]
+    lines += [f"| {r['label']} | {pct(r[False][1])} | {pct(r[True][1])} |" for r in sorted(rows, key=lambda r: -r["choice"])]
     (out / "report.md").write_text("\n".join(lines) + "\n")
-    (out / "results.json").write_text(json.dumps(results, indent=1))
     print("\n".join(lines))
 
 
