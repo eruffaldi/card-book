@@ -136,6 +136,7 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-155 | SR-014 | The flash and vibration shall occur only when a card enters the queue, and the reading outcome shall be shown over the camera view. | D |
 | SSR-159 | SR-013 | On a device with several rear cameras, the camera module shall open the main one with continuous autofocus where the browser reports it, let the user change it, and remember the choice. | D |
 | SSR-160 | SR-013, SR-014 | Where the browser allows it, the user shall be able to focus by touching the image and to set the focus distance. The zoom shall stay at 1×. Zoom and focus shall be requested together, so that neither cancels the other. | D |
+| SSR-162 | SR-013 | The camera shall close when its preview has scrolled out of view. A photo being taken shall be completed and kept first. | D |
 | SSR-161 | SR-013 | The scan view shall offer the phone's own camera application, and process its photo in the selected mode. | D |
 | SSR-158 | SR-014, SR-027 | In code mode the camera shall read the framed area continuously, and add a card only when at least two frames contribute to the result. The same card shall count again only after it has been out of view for at least 1.5 s. | D |
 | SSR-156 | SR-016 | The video module shall group consecutive frames of the same card and queue the sharpest frame of each group. | D |

@@ -360,14 +360,23 @@ async function startCam(lens = "") {
   if (stream !== mine) return;
   focusUi();
   camInfo(camDetails());
+  closeAway(); // si è già scorso via mentre si apriva
   Object.assign(track, { quad: null, still: 0, last: null, seen: 0, best: 0, spare: null });
   void ocrReady().catch(console.error);
   void eye.start();
   await engine.open();
   void loop();
 }
+/** L'anteprima è uscita dallo schermo: la fotocamera si spegne, dopo un attimo e mai a metà di uno scatto. */
+let away = false, awayT = 0, shots = 0;
+function closeAway() {
+  clearTimeout(awayT);
+  if (away && stream) awayT = window.setTimeout(() => { if (!away || !stream) return; if (shots) closeAway(); else stopCam(); }, 400);
+}
 function stopCam() {
   clearTimeout(loopT);
+  const spare = track.spare;
+  track.spare = null; spare?.keep(); // scatto in attesa di un secondo tentativo: non va perso
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; still = null; cam.srcObject = null;
   camInfo("");
@@ -479,7 +488,8 @@ async function inFocus(q: Quad, width: number, held: number): Promise<boolean> {
   return false;
 }
 /** Con `auto`, uno scatto sfocato si scarta subito e non entra in coda. Dice se la foto è stata tenuta. */
-async function shoot(auto = false): Promise<boolean> {
+async function shoot(auto = false): Promise<boolean> { shots++; try { return await takeCard(auto); } finally { shots--; } }
+async function takeCard(auto: boolean): Promise<boolean> {
   if (mode === "code") { keepCode(codeCrop()); return true; }
   const w = cam.videoWidth, h = cam.videoHeight, frame = el("canvas", { width: w, height: h });
   frame.getContext("2d")!.drawImage(cam, 0, 0);
@@ -872,7 +882,9 @@ async function boot() {
   $("catinfo").textContent = `${cat.cards.length.toLocaleString("it")} carte in ${cat.sets.length} espansioni, aggiornato al ${cat.date.split("-").reverse().join("/")}. ${it.length} espansioni hanno i nomi in italiano; per le altre, soprattutto dal 1999 al 2011, il nome è in inglese.`;
   for (const b of document.querySelectorAll<HTMLElement>("[data-tab]")) b.onclick = () => tab(b.dataset.tab!);
   for (const b of document.querySelectorAll<HTMLElement>("[data-close]")) b.onclick = () => b.closest("dialog")!.close();
-  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("lens").onclick = () => void guard(nextLens); $("stage").addEventListener("click", tapFocus);
+  $("start").onclick = () => void startCam(); $("stop").onclick = stopCam; $("lens").onclick = () => void guard(nextLens);
+  new IntersectionObserver((e) => { away = !e[e.length - 1]!.isIntersecting; closeAway(); }).observe($("stage"));
+  $("stage").addEventListener("click", tapFocus);
   $("focusauto").onclick = () => { aim.near = null; focusUi(); void tuneCam(); };
   $("focusdist").oninput = () => { aim.near = +$<HTMLInputElement>("focusdist").value / 100; aim.spot = null; focusUi(); void tuneCam(); };
   $("shoot").onclick = () => void guard(() => shoot());
