@@ -594,6 +594,23 @@ function options(id: string, first: string, vals: [string, string][]) {
 function pocket(c: Card, qty: number, thumb: string, sub: string): HTMLElement {
   return el("button", { className: `pocket${qty ? "" : " missing"}`, onclick: () => openDetail(c) }, face(c, thumb), qty > 1 && el("span", { className: "qty" }, `×${qty}`), el("p", {}, el("b", {}, c.name), c.hp > 0 && el("span", { className: "hp" }, `PS ${c.hp}`), sub));
 }
+/** Una carta a caso del raccoglitore, diversa a ogni avvio. Cambia durante l'uso solo se esce dalla raccolta. */
+const DAILY = "raccoglitore-carte-in-vetrina";
+let daily = "";
+function showDaily(own: { card: Card; thumb: string }[]) {
+  const b = $("daily");
+  if (!own.some((g) => g.card.id === daily)) {
+    const last = mem.get(DAILY), pool = own.length > 1 ? own.filter((g) => g.card.id !== last) : own;
+    daily = pool[Math.floor(Math.random() * pool.length)]?.card.id ?? "";
+    if (daily) mem.set(DAILY, daily);
+  }
+  const g = own.find((x) => x.card.id === daily);
+  b.hidden = !g;
+  if (!g) { b.replaceChildren(); delete b.dataset.card; return; }
+  if (b.dataset.card === daily) return;
+  b.dataset.card = daily; b.title = g.card.name; b.setAttribute("aria-label", `Dalla tua raccolta: ${g.card.name}`);
+  b.replaceChildren(face(g.card, g.thumb)); b.onclick = () => openDetail(g.card);
+}
 function refresh() {
   const q = $<HTMLInputElement>("q").value, val = (i: string) => $<HTMLSelectElement>(i).value, n = [...coll.values()].reduce((s, e) => s + e.qty, 0);
   const group = new Map<string, { card: Card; qty: number; thumb: string; added: string }>();
@@ -605,6 +622,7 @@ function refresh() {
     group.set(e.card, g);
   }
   $("total").textContent = n ? `${n} ${n === 1 ? "carta" : "carte"}, ${group.size} ${group.size === 1 ? "diversa" : "diverse"}` : "Nessuna carta";
+  showDaily([...group.values()]);
   const cards = [...group.values()], uniq = (f: (c: Card) => string[]) => [...new Set(cards.flatMap((g) => f(g.card)))].sort((a, b) => a.localeCompare(b, "it")).map((x) => [x, x] as [string, string]);
   options("fset", "Tutte le espansioni", cat.sets.filter((s) => cards.some((g) => g.card.set === s)).map((s) => [s.id, s.name]));
   options("ftype", "Tutti i tipi", uniq((c) => (c.types.length ? c.types : [c.kind])));

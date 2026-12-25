@@ -227,10 +227,11 @@ Card Book ("Raccoglitore carte") is a personal, single-file web app that catalog
 | SSR-508 | SR-025, SR-027 | Adding by hand and the choice between whole card and code shall be visible at the top of the scan view without scrolling. | D |
 | SSR-502 | SR-025 | A card added automatically shall offer a correction that removes the added copy. | D |
 | SSR-503 | SR-023 | Each waiting or in-progress card shall have a discard button. A single button shall discard them all, and a temporary undo shall restore them in place. | D |
-| SSR-504 | SR-032 | The collection view shall filter by expansion, type and rarity, and sort by date added, expansion, name, HP or number of copies. | D |
+| SSR-504 | SR-032 | The collection view shall filter by expansion, type and rarity, and sort by HP, date added, expansion, name or number of copies. The initial order shall be HP, highest first; date order shall show the latest first. | D |
 | SSR-505 | SR-033 | The expansion view shall show the number of owned cards, show missing cards greyed out, and offer a filter for missing cards only. | D |
 | SSR-506 | SR-015 | The header shall show the version. Each scanned card shall show its source, resolution, card width in pixels, focus, preparation time and reading time. | D |
 | SSR-509 | SR-050 | While sign-in is switched off in the build, the interface shall not offer it, except to a user who is already signed in or whose session has expired. | D |
+| SSR-510 | SR-032 | At each start, the header shall show at the top left one random card of the collection, different from the previous one when more than one is owned. Touching it shall open its details. | D |
 | SSR-507 | SR-030 | The data view shall state where the collection is stored and warn when it will be lost on closing. | D |
 
 ### 4.8 Packaging and catalogue data
